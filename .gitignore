@@ -1,0 +1,32 @@
+# Agent & IDE caches
+.antig_cache/
+.idea/
+*.iml
+.vscode/
+
+# Python
+__pycache__/
+*.pyc
+
+# Android / Gradle / NDK
+engine/.gradle/
+engine/local.properties
+engine/app/.cxx/
+engine/app/build/
+*.apk
+*.aab
+
+# C/C++ & tool build artifacts
+**/build/
+**/CMakeFiles/
+engine/tools/win_preview/bin/
+engine/tools/win_preview/android_shots/
+engine/tools/win_preview/*.png
+*.exe
+*.dll
+*.lib
+*.pdb
+*.obj
+*.o
+*.a
+*.so

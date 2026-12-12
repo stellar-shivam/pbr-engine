@@ -1,0 +1,1178 @@
+#include "render/world_renderer.hpp"
+#include "render/shaders.hpp"
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+namespace taiga {
+
+namespace {
+bool mat4_invert(const Mat4& mat, Mat4& out) {
+    const float* m = mat.m;
+    float inv[16]{};
+    inv[0] = m[5]*m[10]*m[15] - m[5]*m[11]*m[14] - m[9]*m[6]*m[15] + m[9]*m[7]*m[14] + m[13]*m[6]*m[11] - m[13]*m[7]*m[10];
+    inv[4] = -m[4]*m[10]*m[15] + m[4]*m[11]*m[14] + m[8]*m[6]*m[15] - m[8]*m[7]*m[14] - m[12]*m[6]*m[11] + m[12]*m[7]*m[10];
+    inv[8] = m[4]*m[9]*m[15] - m[4]*m[11]*m[13] - m[8]*m[5]*m[15] + m[8]*m[7]*m[13] + m[12]*m[5]*m[11] - m[12]*m[7]*m[9];
+    inv[12] = -m[4]*m[9]*m[14] + m[4]*m[10]*m[13] + m[8]*m[5]*m[14] - m[8]*m[6]*m[13] - m[12]*m[5]*m[10] + m[12]*m[6]*m[9];
+    inv[1] = -m[1]*m[10]*m[15] + m[1]*m[11]*m[14] + m[9]*m[2]*m[15] - m[9]*m[3]*m[14] - m[13]*m[2]*m[11] + m[13]*m[3]*m[10];
+    inv[5] = m[0]*m[10]*m[15] - m[0]*m[11]*m[14] - m[8]*m[2]*m[15] + m[8]*m[3]*m[14] + m[12]*m[2]*m[11] - m[12]*m[3]*m[10];
+    inv[9] = -m[0]*m[9]*m[15] + m[0]*m[11]*m[13] + m[8]*m[1]*m[15] - m[8]*m[3]*m[13] - m[12]*m[1]*m[11] + m[12]*m[3]*m[9];
+    inv[13] = m[0]*m[9]*m[14] - m[0]*m[10]*m[13] - m[8]*m[1]*m[14] + m[8]*m[2]*m[13] + m[12]*m[1]*m[10] - m[12]*m[2]*m[9];
+    inv[2] = m[1]*m[6]*m[15] - m[1]*m[7]*m[14] - m[5]*m[2]*m[15] + m[5]*m[3]*m[14] + m[13]*m[2]*m[7] - m[13]*m[3]*m[6];
+    inv[6] = -m[0]*m[6]*m[15] + m[0]*m[7]*m[14] + m[4]*m[2]*m[15] - m[4]*m[3]*m[14] - m[12]*m[2]*m[7] + m[12]*m[3]*m[6];
+    inv[10] = m[0]*m[5]*m[15] - m[0]*m[7]*m[13] - m[4]*m[1]*m[15] + m[4]*m[3]*m[13] + m[12]*m[1]*m[7] - m[12]*m[3]*m[5];
+    inv[14] = -m[0]*m[5]*m[14] + m[0]*m[6]*m[13] + m[4]*m[1]*m[14] - m[4]*m[2]*m[13] - m[12]*m[1]*m[6] + m[12]*m[2]*m[5];
+    inv[3] = -m[1]*m[6]*m[11] + m[1]*m[7]*m[10] + m[5]*m[2]*m[11] - m[5]*m[3]*m[10] - m[9]*m[2]*m[7] + m[9]*m[3]*m[6];
+    inv[7] = m[0]*m[6]*m[11] - m[0]*m[7]*m[10] - m[4]*m[2]*m[11] + m[4]*m[3]*m[10] + m[8]*m[2]*m[7] - m[8]*m[3]*m[6];
+    inv[11] = -m[0]*m[5]*m[11] + m[0]*m[7]*m[9] + m[4]*m[1]*m[11] - m[4]*m[3]*m[9] - m[8]*m[1]*m[7] + m[8]*m[3]*m[5];
+    inv[15] = m[0]*m[5]*m[10] - m[0]*m[6]*m[9] - m[4]*m[1]*m[10] + m[4]*m[2]*m[9] + m[8]*m[1]*m[6] - m[8]*m[2]*m[5];
+    float det = m[0]*inv[0] + m[1]*inv[4] + m[2]*inv[8] + m[3]*inv[12];
+    if (std::abs(det) < 1e-8f) return false;
+    float id = 1.0f / det;
+    for (int i = 0; i < 16; ++i) out.m[i] = inv[i] * id;
+    return true;
+}
+
+// Lengyel's oblique near-plane clipping matrix: clips mirrored geometry cleanly along water plane with 0 shader discard!
+bool mat4_oblique_near_plane(const Mat4& proj, Vec4 clip_plane_view, Mat4& out) {
+    Mat4 inv_p = Mat4::identity();
+    if (!mat4_invert(proj, inv_p)) return false;
+    float sx = (clip_plane_view.x >= 0.0f) ? 1.0f : -1.0f;
+    float sy = (clip_plane_view.y >= 0.0f) ? 1.0f : -1.0f;
+    Vec4 q{
+        inv_p.m[0]*sx + inv_p.m[4]*sy + inv_p.m[8]  + inv_p.m[12],
+        inv_p.m[1]*sx + inv_p.m[5]*sy + inv_p.m[9]  + inv_p.m[13],
+        inv_p.m[2]*sx + inv_p.m[6]*sy + inv_p.m[10] + inv_p.m[14],
+        inv_p.m[3]*sx + inv_p.m[7]*sy + inv_p.m[11] + inv_p.m[15]
+    };
+    float pdq = clip_plane_view.x * q.x + clip_plane_view.y * q.y + clip_plane_view.z * q.z + clip_plane_view.w * q.w;
+    if (pdq <= 1e-4f) return false;
+    float r3q = proj.m[3]*q.x + proj.m[7]*q.y + proj.m[11]*q.z + proj.m[15]*q.w;
+    float scale = (2.0f * r3q) / pdq;
+    if (scale <= 0.0f) return false;
+    out = proj;
+    out.m[2]  = clip_plane_view.x * scale - proj.m[3];
+    out.m[6]  = clip_plane_view.y * scale - proj.m[7];
+    out.m[10] = clip_plane_view.z * scale - proj.m[11];
+    out.m[14] = clip_plane_view.w * scale - proj.m[15];
+    return true;
+}
+} // namespace
+
+bool WorldRenderer::ensure_scene_fbo(int32_t w, int32_t h) {
+    if (scene_fbo_ && fbo_w_ == w && fbo_h_ == h) return true;
+    destroy_scene_fbo();
+    glGenTextures(1, &scene_tex_);
+    glBindTexture(GL_TEXTURE_2D, scene_tex_);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, w, h);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glBindTexture(GL_TEXTURE_2D, 0);
+
+    glGenRenderbuffers(1, &scene_depth_rb_);
+    glBindRenderbuffer(GL_RENDERBUFFER, scene_depth_rb_);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h);
+    glBindRenderbuffer(GL_RENDERBUFFER, 0);
+
+    glGenFramebuffers(1, &scene_fbo_);
+    glBindFramebuffer(GL_FRAMEBUFFER, scene_fbo_);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, scene_tex_, 0);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, scene_depth_rb_);
+    GLenum ok = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    if (ok != GL_FRAMEBUFFER_COMPLETE) {
+        destroy_scene_fbo();
+        return false;
+    }
+    fbo_w_ = w;
+    fbo_h_ = h;
+    return true;
+}
+
+void WorldRenderer::destroy_scene_fbo() {
+    if (scene_fbo_) { glDeleteFramebuffers(1, &scene_fbo_); scene_fbo_ = 0; }
+    if (scene_tex_) { glDeleteTextures(1, &scene_tex_); scene_tex_ = 0; }
+    if (scene_depth_rb_) { glDeleteRenderbuffers(1, &scene_depth_rb_); scene_depth_rb_ = 0; }
+    fbo_w_ = 0;
+    fbo_h_ = 0;
+}
+
+bool WorldRenderer::ensure_refl_fbo(int32_t w, int32_t h) {
+    if (refl_fbo_) return true;
+    glGenTextures(1, &refl_tex_);
+    glBindTexture(GL_TEXTURE_2D, refl_tex_);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, w, h);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glBindTexture(GL_TEXTURE_2D, 0);
+
+    glGenRenderbuffers(1, &refl_depth_rb_);
+    glBindRenderbuffer(GL_RENDERBUFFER, refl_depth_rb_);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, w, h);
+    glBindRenderbuffer(GL_RENDERBUFFER, 0);
+
+    glGenFramebuffers(1, &refl_fbo_);
+    glBindFramebuffer(GL_FRAMEBUFFER, refl_fbo_);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, refl_tex_, 0);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, refl_depth_rb_);
+    GLenum ok = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    if (ok != GL_FRAMEBUFFER_COMPLETE) {
+        destroy_refl_fbo();
+        return false;
+    }
+    return true;
+}
+
+void WorldRenderer::destroy_refl_fbo() {
+    if (refl_fbo_) { glDeleteFramebuffers(1, &refl_fbo_); refl_fbo_ = 0; }
+    if (refl_tex_) { glDeleteTextures(1, &refl_tex_); refl_tex_ = 0; }
+    if (refl_depth_rb_) { glDeleteRenderbuffers(1, &refl_depth_rb_); refl_depth_rb_ = 0; }
+}
+
+bool WorldRenderer::init(GlContext& gl_ctx, AAssetManager* /*asset_mgr*/) {
+    prog_world_   = gl_ctx.compile_or_load_program("world_v20", shaders::kVS_World, shaders::kFS_World);
+    prog_cutout_  = gl_ctx.compile_or_load_program("cutout_v8", shaders::kVS_World, shaders::kFS_CutoutTwig);
+    prog_depth_   = gl_ctx.compile_or_load_program("depth_v4", shaders::kVS_DepthHero, shaders::kFS_DepthEmpty);
+    prog_decal_   = gl_ctx.compile_or_load_program("decal_v5", shaders::kVS_ContactDecal, shaders::kFS_ContactDecal);
+    prog_sky_     = gl_ctx.compile_or_load_program("sky_v4", shaders::kVS_Fullscreen, shaders::kFS_SkyClouds);
+    prog_weather_ = gl_ctx.compile_or_load_program("weather_v8", shaders::kVS_Weather, shaders::kFS_Weather);
+    prog_shafts_  = gl_ctx.compile_or_load_program("shafts_v5", shaders::kVS_SunShafts, shaders::kFS_SunShafts);
+    prog_post_    = gl_ctx.compile_or_load_program("post_v3", shaders::kVS_Fullscreen, shaders::kFS_PostMotion);
+    prog_hud_     = gl_ctx.compile_or_load_program("hud_v8", shaders::kVS_Hud, shaders::kFS_Hud);
+    glGenVertexArrays(1, &empty_vao_);
+    meshes_.init_gl();
+    scratch_inst_.reserve(8192);
+    scratch_decals_.reserve(512);
+
+    if (prog_world_) {
+        glUseProgram(prog_world_);
+        uW_.viewProj       = glGetUniformLocation(prog_world_, "u_viewProj");
+        uW_.lightVP        = glGetUniformLocation(prog_world_, "u_lightVP");
+        uW_.camPos         = glGetUniformLocation(prog_world_, "u_camPos");
+        uW_.originXZ       = glGetUniformLocation(prog_world_, "u_originXZ");
+        uW_.terrainSnap    = glGetUniformLocation(prog_world_, "u_terrainSnap");
+        uW_.heightClip     = glGetUniformLocation(prog_world_, "u_heightClip");
+        uW_.lutPhase       = glGetUniformLocation(prog_world_, "u_lutPhase");
+        uW_.sunDir         = glGetUniformLocation(prog_world_, "u_sunDir");
+        uW_.sunCol         = glGetUniformLocation(prog_world_, "u_sunCol");
+        uW_.shSky          = glGetUniformLocation(prog_world_, "u_shSky");
+        uW_.shGround       = glGetUniformLocation(prog_world_, "u_shGround");
+        uW_.shBounce       = glGetUniformLocation(prog_world_, "u_shBounce");
+        uW_.skyTopCol      = glGetUniformLocation(prog_world_, "u_skyTopCol");
+        uW_.horizonCol     = glGetUniformLocation(prog_world_, "u_horizonCol");
+        uW_.time           = glGetUniformLocation(prog_world_, "u_time");
+        uW_.windMul        = glGetUniformLocation(prog_world_, "u_windMul");
+        uW_.moveSpd        = glGetUniformLocation(prog_world_, "u_moveSpd");
+        uW_.biomeRow       = glGetUniformLocation(prog_world_, "u_biomeRow");
+        uW_.boneBase       = glGetUniformLocation(prog_world_, "u_boneBase");
+        uW_.boneStride     = glGetUniformLocation(prog_world_, "u_boneStride");
+        uW_.beastPos       = glGetUniformLocation(prog_world_, "u_beastPos");
+        uW_.splashes       = glGetUniformLocation(prog_world_, "u_splashes");
+        uW_.splashAge      = glGetUniformLocation(prog_world_, "u_splashAge");
+        uW_.minPixRad      = glGetUniformLocation(prog_world_, "u_minPixRad");
+        uW_.windOffset     = glGetUniformLocation(prog_world_, "u_windOffset");
+        uW_.weatherVec     = glGetUniformLocation(prog_world_, "u_weatherVec");
+        uW_.exposure       = glGetUniformLocation(prog_world_, "u_exposure");
+        uW_.casc[0]        = glGetUniformLocation(prog_world_, "u_casc0");
+        uW_.casc[1]        = glGetUniformLocation(prog_world_, "u_casc1");
+        uW_.casc[2]        = glGetUniformLocation(prog_world_, "u_casc2");
+        uW_.casc[3]        = glGetUniformLocation(prog_world_, "u_casc3");
+        uW_.cascPrev[0]    = glGetUniformLocation(prog_world_, "u_cascPrev0");
+        uW_.cascPrev[1]    = glGetUniformLocation(prog_world_, "u_cascPrev1");
+        uW_.cascPrev[2]    = glGetUniformLocation(prog_world_, "u_cascPrev2");
+        uW_.cascPrev[3]    = glGetUniformLocation(prog_world_, "u_cascPrev3");
+        uW_.cascSlot       = glGetUniformLocation(prog_world_, "u_cascSlot");
+        uW_.reflBounds     = glGetUniformLocation(prog_world_, "u_reflBounds");
+        uW_.reflVP         = glGetUniformLocation(prog_world_, "u_reflVP");
+        uW_.reflPlaneY     = glGetUniformLocation(prog_world_, "u_reflPlaneY");
+        uW_.reflFade       = glGetUniformLocation(prog_world_, "u_reflFade");
+        uW_.cellLightCount = glGetUniformLocation(prog_world_, "u_cellLightCount");
+        uW_.cellLightsPos  = glGetUniformLocation(prog_world_, "u_cellLightsPos");
+        uW_.cellLightsCol  = glGetUniformLocation(prog_world_, "u_cellLightsCol");
+        uW_.flashDir       = glGetUniformLocation(prog_world_, "u_flashDir");
+        uW_.passMode       = glGetUniformLocation(prog_world_, "u_passMode");
+        uW_.pomOn          = glGetUniformLocation(prog_world_, "u_pomOn");
+        uW_.simplePass     = glGetUniformLocation(prog_world_, "u_simplePass");
+        uW_.lodScale       = glGetUniformLocation(prog_world_, "u_lodScale");
+        uW_.coldSnap       = glGetUniformLocation(prog_world_, "u_coldSnap");
+        glUniform1i(glGetUniformLocation(prog_world_, "u_pbrArray"), 0);
+        glUniform1i(glGetUniformLocation(prog_world_, "u_casc3d"), 1);
+        glUniform1i(glGetUniformLocation(prog_world_, "u_noiseLut"), 2);
+        glUniform1i(glGetUniformLocation(prog_world_, "u_reflMap"), 3);
+        glUniform1i(glGetUniformLocation(prog_world_, "u_heroShadow"), 4);
+        glUniform1i(glGetUniformLocation(prog_world_, "u_heightMap"), 5);
+        glUniform1i(glGetUniformLocation(prog_world_, "u_dataRam"), 6);
+        glUniform1i(glGetUniformLocation(prog_world_, "u_biomeLut"), 7);
+        glUniform1i(glGetUniformLocation(prog_world_, "u_boneTex"), 8);
+    }
+    if (prog_cutout_) {
+        glUseProgram(prog_cutout_);
+        uC_.viewProj   = glGetUniformLocation(prog_cutout_, "u_viewProj");
+        uC_.camPos     = glGetUniformLocation(prog_cutout_, "u_camPos");
+        uC_.originXZ   = glGetUniformLocation(prog_cutout_, "u_originXZ");
+        uC_.sunDir     = glGetUniformLocation(prog_cutout_, "u_sunDir");
+        uC_.sunCol     = glGetUniformLocation(prog_cutout_, "u_sunCol");
+        uC_.shSky      = glGetUniformLocation(prog_cutout_, "u_shSky");
+        uC_.skyTopCol  = glGetUniformLocation(prog_cutout_, "u_skyTopCol");
+        uC_.horizonCol = glGetUniformLocation(prog_cutout_, "u_horizonCol");
+        uC_.passMode   = glGetUniformLocation(prog_cutout_, "u_passMode");
+        uC_.time       = glGetUniformLocation(prog_cutout_, "u_time");
+        uC_.windMul    = glGetUniformLocation(prog_cutout_, "u_windMul");
+        uC_.biomeRow   = glGetUniformLocation(prog_cutout_, "u_biomeRow");
+        uC_.exposure   = glGetUniformLocation(prog_cutout_, "u_exposure");
+        uC_.casc0      = glGetUniformLocation(prog_cutout_, "u_casc0");
+        uC_.cascSlot0  = glGetUniformLocation(prog_cutout_, "u_cascSlot0");
+        uC_.lodScale   = glGetUniformLocation(prog_cutout_, "u_lodScale");
+        glUniform1i(glGetUniformLocation(prog_cutout_, "u_twigCutoutTex"), 0);
+        glUniform1i(glGetUniformLocation(prog_cutout_, "u_casc3d"), 1);
+        glUniform1i(glGetUniformLocation(prog_cutout_, "u_pbrArray"), 2);
+        glUniform1i(glGetUniformLocation(prog_cutout_, "u_heightMap"), 5);
+        glUniform1i(glGetUniformLocation(prog_cutout_, "u_dataRam"), 6);
+        glUniform1i(glGetUniformLocation(prog_cutout_, "u_biomeLut"), 7);
+        glUniform1i(glGetUniformLocation(prog_cutout_, "u_boneTex"), 8);
+    }
+    if (prog_depth_) {
+        glUseProgram(prog_depth_);
+        uD_.lightVP    = glGetUniformLocation(prog_depth_, "u_lightVP");
+        uD_.originXZ   = glGetUniformLocation(prog_depth_, "u_originXZ");
+        uD_.isMob      = glGetUniformLocation(prog_depth_, "u_isMob");
+        uD_.boneBase   = glGetUniformLocation(prog_depth_, "u_boneBase");
+        uD_.boneStride = glGetUniformLocation(prog_depth_, "u_boneStride");
+        glUniform1i(glGetUniformLocation(prog_depth_, "u_dataRam"), 0);
+        glUniform1i(glGetUniformLocation(prog_depth_, "u_boneTex"), 1);
+    }
+    if (prog_decal_) {
+        glUseProgram(prog_decal_);
+        uDec_.viewProj   = glGetUniformLocation(prog_decal_, "u_viewProj");
+        uDec_.camPos     = glGetUniformLocation(prog_decal_, "u_camPos");
+        uDec_.originXZ   = glGetUniformLocation(prog_decal_, "u_originXZ");
+        uDec_.heightClip = glGetUniformLocation(prog_decal_, "u_heightClip");
+        uDec_.decalMode  = glGetUniformLocation(prog_decal_, "u_decalMode");
+        uDec_.sunDir     = glGetUniformLocation(prog_decal_, "u_sunDir");
+        uDec_.sunCol     = glGetUniformLocation(prog_decal_, "u_sunCol");
+        uDec_.shSky      = glGetUniformLocation(prog_decal_, "u_shSky");
+        glUniform1i(glGetUniformLocation(prog_decal_, "u_heightMap"), 5);
+    }
+    if (prog_sky_) {
+        glUseProgram(prog_sky_);
+        uS_.invViewProj = glGetUniformLocation(prog_sky_, "u_invViewProj");
+        uS_.camPos      = glGetUniformLocation(prog_sky_, "u_camPos");
+        uS_.sunDir      = glGetUniformLocation(prog_sky_, "u_sunDir");
+        uS_.sunCol      = glGetUniformLocation(prog_sky_, "u_sunCol");
+        uS_.shSky       = glGetUniformLocation(prog_sky_, "u_shSky");
+        uS_.windOffset  = glGetUniformLocation(prog_sky_, "u_windOffset");
+        uS_.cloudCover  = glGetUniformLocation(prog_sky_, "u_cloudCover");
+        uS_.aurora      = glGetUniformLocation(prog_sky_, "u_aurora");
+        uS_.exposure    = glGetUniformLocation(prog_sky_, "u_exposure");
+        glUniform1i(glGetUniformLocation(prog_sky_, "u_skyLut"), 0);
+        glUniform1i(glGetUniformLocation(prog_sky_, "u_noiseLut"), 1);
+    }
+    if (prog_weather_) {
+        glUseProgram(prog_weather_);
+        uWe_.viewProj = glGetUniformLocation(prog_weather_, "u_viewProj");
+        uWe_.camPos   = glGetUniformLocation(prog_weather_, "u_camPos");
+        uWe_.camFwd   = glGetUniformLocation(prog_weather_, "u_camFwd");
+        uWe_.camRight = glGetUniformLocation(prog_weather_, "u_camRight");
+        uWe_.campPos  = glGetUniformLocation(prog_weather_, "u_campPos");
+        uWe_.camVel   = glGetUniformLocation(prog_weather_, "u_camVel");
+        uWe_.splashes = glGetUniformLocation(prog_weather_, "u_splashes");
+        uWe_.splashAge = glGetUniformLocation(prog_weather_, "u_splashAge");
+        uWe_.sunDir   = glGetUniformLocation(prog_weather_, "u_sunDir");
+        uWe_.sunCol   = glGetUniformLocation(prog_weather_, "u_sunCol");
+        uWe_.exposure = glGetUniformLocation(prog_weather_, "u_exposure");
+        uWe_.casc0    = glGetUniformLocation(prog_weather_, "u_casc0");
+        uWe_.cascSlot0 = glGetUniformLocation(prog_weather_, "u_cascSlot0");
+        uWe_.time     = glGetUniformLocation(prog_weather_, "u_time");
+        uWe_.partMode = glGetUniformLocation(prog_weather_, "u_partMode");
+        uWe_.coldAmt  = glGetUniformLocation(prog_weather_, "u_coldAmt");
+        uWe_.shSky    = glGetUniformLocation(prog_weather_, "u_shSky");
+        uWe_.cabinSmoke = glGetUniformLocation(prog_weather_, "u_cabinSmoke");
+        glUniform1i(glGetUniformLocation(prog_weather_, "u_casc3d"), 1);
+    }
+    if (prog_shafts_) {
+        glUseProgram(prog_shafts_);
+        uSh_.viewProj   = glGetUniformLocation(prog_shafts_, "u_invViewProj");
+        uSh_.camPos     = glGetUniformLocation(prog_shafts_, "u_camPos");
+        uSh_.sunDir     = glGetUniformLocation(prog_shafts_, "u_sunDir");
+        uSh_.sunCol     = glGetUniformLocation(prog_shafts_, "u_sunCol");
+        uSh_.casc0      = glGetUniformLocation(prog_shafts_, "u_casc0");
+        uSh_.cascSlot0  = glGetUniformLocation(prog_shafts_, "u_cascSlot0");
+        uSh_.exposure   = glGetUniformLocation(prog_shafts_, "u_exposure");
+        uSh_.windOffset = glGetUniformLocation(prog_shafts_, "u_windOffset");
+        glUniform1i(glGetUniformLocation(prog_shafts_, "u_casc3d"), 1);
+        glUniform1i(glGetUniformLocation(prog_shafts_, "u_noiseLut"), 2);
+    }
+    if (prog_post_) {
+        glUseProgram(prog_post_);
+        uPost_.reprojMat = glGetUniformLocation(prog_post_, "u_reprojMat");
+        uPost_.blurScale = glGetUniformLocation(prog_post_, "u_blurScale");
+        uPost_.beastFocus = glGetUniformLocation(prog_post_, "u_beastFocus");
+        uPost_.time      = glGetUniformLocation(prog_post_, "u_time");
+        glUniform1i(glGetUniformLocation(prog_post_, "u_sceneTex"), 0);
+    }
+    if (prog_hud_) {
+        glUseProgram(prog_hud_);
+        uHud_.isFlying    = glGetUniformLocation(prog_hud_, "u_isFlying");
+        uHud_.pomOn       = glGetUniformLocation(prog_hud_, "u_pomOn");
+        uHud_.flashOn     = glGetUniformLocation(prog_hud_, "u_flashOn");
+        uHud_.menuOpen    = glGetUniformLocation(prog_hud_, "u_menuOpen");
+        uHud_.blurLevel   = glGetUniformLocation(prog_hud_, "u_blurLevel");
+        uHud_.flashMode   = glGetUniformLocation(prog_hud_, "u_flashMode");
+        uHud_.raysOn      = glGetUniformLocation(prog_hud_, "u_raysOn");
+        uHud_.reflOn      = glGetUniformLocation(prog_hud_, "u_reflOn");
+        uHud_.lodLevel    = glGetUniformLocation(prog_hud_, "u_lodLevel");
+        uHud_.showStats   = glGetUniformLocation(prog_hud_, "u_showStats");
+        uHud_.timeMode    = glGetUniformLocation(prog_hud_, "u_timeMode");
+        uHud_.weatherIdx  = glGetUniformLocation(prog_hud_, "u_weatherIdx");
+        uHud_.biomeIdx    = glGetUniformLocation(prog_hud_, "u_biomeIdx");
+        uHud_.statFps     = glGetUniformLocation(prog_hud_, "u_statFps");
+        uHud_.statTrisK   = glGetUniformLocation(prog_hud_, "u_statTrisK");
+        uHud_.statPixelsK = glGetUniformLocation(prog_hud_, "u_statPixelsK");
+        uHud_.statDraws   = glGetUniformLocation(prog_hud_, "u_statDraws");
+        uHud_.survHud0    = glGetUniformLocation(prog_hud_, "u_survHud0");
+        uHud_.survHud1    = glGetUniformLocation(prog_hud_, "u_survHud1");
+        uHud_.haulingOn   = glGetUniformLocation(prog_hud_, "u_haulingOn");
+    }
+    glUseProgram(0);
+    has_prev_cam_ = false;
+    return prog_world_ != 0 && prog_cutout_ != 0 && prog_sky_ != 0;
+}
+
+void WorldRenderer::destroy() {
+    destroy_scene_fbo();
+    destroy_refl_fbo();
+    auto del = [](GLuint& p) { if (p) { glDeleteProgram(p); p = 0; } };
+    del(prog_world_); del(prog_cutout_); del(prog_depth_); del(prog_decal_);
+    del(prog_sky_); del(prog_weather_); del(prog_shafts_); del(prog_post_); del(prog_hud_);
+    if (empty_vao_) { glDeleteVertexArrays(1, &empty_vao_); empty_vao_ = 0; }
+    has_prev_cam_ = false;
+    meshes_.destroy_gl();
+}
+
+void WorldRenderer::pack_instances_to_ram(const CullOutput& cull, const OriginState& origin, PakAssetStore& pak) {
+    uint32_t ram_slot = 0;
+    auto write_ram = [&](int32_t seed, float h, float lean, float crown, float yaw, float fall_angle = 0.0f) -> float {
+        constexpr uint32_t kMaxSlots = PakAssetStore::DATA_RAM_W * PakAssetStore::DATA_RAM_H;
+        uint32_t slot = (ram_slot < kMaxSlots) ? ram_slot++ : (kMaxSlots - 1u);
+        uint16_t* dst = &data_ram_cpu_[slot * 4u];
+        uint16_t seed_lo = static_cast<uint16_t>((seed * 73) & 0xFFu);
+        uint16_t fall_hi = static_cast<uint16_t>(clampf(std::round(fall_angle * (255.0f / 1.70f)), 0.0f, 255.0f));
+        dst[0] = seed_lo | (fall_hi << 8u);
+        uint16_t hq = static_cast<uint16_t>(clampf(std::round(h * 8.0f), 0.0f, 255.0f));
+        uint16_t lq = static_cast<uint16_t>(clampf(std::round(lean / 0.0012f + 128.0f), 0.0f, 255.0f));
+        dst[1] = hq | (lq << 8u);
+        float y_norm = std::fmod(std::fmod(yaw, 6.2831853f) + 6.2831853f, 6.2831853f);
+        uint16_t yq = static_cast<uint16_t>(clampf(std::round(y_norm / 0.02464f), 0.0f, 255.0f));
+        uint16_t cq = static_cast<uint16_t>(clampf(std::round(crown * 20.0f), 1.0f, 255.0f));
+        dst[2] = yq | (cq << 8u);
+        dst[3] = 1;
+        return static_cast<float>(slot);
+    };
+
+    auto upload_list = [&](const StaticInstancedMesh& m, const std::vector<RenderInstItem>& items, bool use_crown) {
+        if (items.empty()) return;
+        scratch_inst_.resize(items.size() * 4u);
+        for (size_t i = 0; i < items.size(); ++i) {
+            const auto& it = items[i];
+            scratch_inst_[i * 4u + 0] = it.rx;
+            scratch_inst_[i * 4u + 1] = it.y;
+            scratch_inst_[i * 4u + 2] = it.rz;
+            scratch_inst_[i * 4u + 3] = write_ram(it.seed, it.height, it.lean, use_crown ? it.crown_r : it.r, it.yaw, it.fall_angle);
+        }
+        MeshArchetypeStore::upload_inst_data(m, scratch_inst_.data(), static_cast<uint32_t>(items.size()));
+    };
+
+    upload_list(meshes_.trunk_sdf, cull.trunks, false);
+    upload_list(meshes_.lod0_trunk_3d, cull.trunks_3d, true);
+    upload_list(meshes_.lod0_core, cull.lod0_cores, true);
+    upload_list(meshes_.lod0_twig_card, cull.lod0_fringe_cutout, true);
+    upload_list(meshes_.lod1_crown, cull.lod1, true);
+    upload_list(meshes_.lod2_spire, cull.lod2, true);
+    upload_list(meshes_.rock_voronoi, cull.rocks, true);
+    upload_list(meshes_.camp_bevel, cull.camps, true);
+    upload_list(meshes_.water_disc, cull.waters, true);
+
+    {
+        float tw_inst[4] = {
+            HeightClipmap::TOWER_X - origin.origin_x,
+            HeightClipmap::TOWER_BASE_Y,
+            HeightClipmap::TOWER_Z - origin.origin_z,
+            write_ram(701, 1.0f, 0.0f, 1.0f, 0.0f)
+        };
+        MeshArchetypeStore::upload_inst_data(meshes_.watchtower_mesh, tw_inst, 1u);
+
+        float br_inst[4] = {
+            HeightClipmap::BRIDGE_X - origin.origin_x,
+            HeightClipmap::RIVER_Y,
+            HeightClipmap::bridge_center_z() - origin.origin_z,
+            write_ram(702, 1.0f, 0.0f, 1.0f, HeightClipmap::bridge_yaw())
+        };
+        MeshArchetypeStore::upload_inst_data(meshes_.bridge_mesh, br_inst, 1u);
+
+        float cb_inst[4] = {
+            HeightClipmap::CABIN_X - origin.origin_x,
+            HeightClipmap::CABIN_BASE_Y,
+            HeightClipmap::CABIN_Z - origin.origin_z,
+            write_ram(703, 1.0f, 0.0f, 1.0f, 0.0f)
+        };
+        MeshArchetypeStore::upload_inst_data(meshes_.cabin_mesh, cb_inst, 1u);
+    }
+
+    auto upload_shadow_list = [&](GLuint inst_vbo, const std::vector<RenderInstItem>& items, bool use_crown) {
+        if (items.empty() || !inst_vbo) return;
+        scratch_inst_.resize(items.size() * 4u);
+        for (size_t i = 0; i < items.size(); ++i) {
+            const auto& it = items[i];
+            scratch_inst_[i * 4u + 0] = it.rx;
+            scratch_inst_[i * 4u + 1] = it.y;
+            scratch_inst_[i * 4u + 2] = it.rz;
+            scratch_inst_[i * 4u + 3] = write_ram(it.seed, it.height, it.lean, use_crown ? it.crown_r : it.r, it.yaw, it.fall_angle);
+        }
+        MeshArchetypeStore::upload_inst_vbo(inst_vbo, scratch_inst_.data(), static_cast<uint32_t>(items.size()));
+    };
+    upload_shadow_list(meshes_.shadow_tree_inst_vbo, cull.shadow_trees, true);
+    upload_shadow_list(meshes_.shadow_rock_inst_vbo, cull.shadow_rocks, true);
+
+    if (!cull.grass_rel.empty()) {
+        size_t g_cnt = std::min<size_t>(cull.grass_rel.size(), 4096u);
+        glBindBuffer(GL_ARRAY_BUFFER, meshes_.grass_inst_vbo);
+        glBufferSubData(GL_ARRAY_BUFFER, 0, g_cnt * sizeof(GrassInstance), cull.grass_rel.data());
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+    }
+    pak.upload_data_ram(data_ram_cpu_);
+}
+
+void WorldRenderer::pack_coop_props(const OriginState& origin, const CoopSurvivalSystem* coop, PakAssetStore& pak) {
+    dynamic_board_cnt_ = 0;
+    dynamic_marker_cnt_ = 0;
+    dynamic_carcass_cnt_ = 0;
+    dynamic_mate_cnt_ = 0;
+    if (!coop) return;
+
+    uint32_t ram_slot = PakAssetStore::DATA_RAM_W * 15u; // Dedicated top row (slots 3840..4095)
+    auto write_prop_ram = [&](int32_t seed, float yaw) -> float {
+        constexpr uint32_t kMax = PakAssetStore::DATA_RAM_W * PakAssetStore::DATA_RAM_H;
+        uint32_t slot = (ram_slot < kMax) ? ram_slot++ : (kMax - 1u);
+        uint16_t* dst = &data_ram_cpu_[slot * 4u];
+        dst[0] = static_cast<uint16_t>((seed * 73) & 0xFFu);
+        dst[1] = 8u | (128u << 8u);
+        float y_norm = std::fmod(std::fmod(yaw, 6.2831853f) + 6.2831853f, 6.2831853f);
+        uint16_t yq = static_cast<uint16_t>(clampf(std::round(y_norm / 0.02464f), 0.0f, 255.0f));
+        dst[2] = yq | (20u << 8u);
+        dst[3] = 1;
+        return static_cast<float>(slot);
+    };
+
+    const CabinState& cb = coop->cabin();
+    float b_inst[16]{};
+    static constexpr float kWinYaw[4] = {0.0f, 1.570796f, 1.570796f, 0.0f};
+    for (int w = 0; w < 4; ++w) {
+        if (cb.window_boards[w] == 0) continue;
+        Vec3 wp = coop->cabin_window_world(w);
+        b_inst[dynamic_board_cnt_ * 4u + 0] = wp.x - origin.origin_x;
+        b_inst[dynamic_board_cnt_ * 4u + 1] = wp.y;
+        b_inst[dynamic_board_cnt_ * 4u + 2] = wp.z - origin.origin_z;
+        b_inst[dynamic_board_cnt_ * 4u + 3] = write_prop_ram(800 + w, kWinYaw[w]);
+        dynamic_board_cnt_++;
+    }
+    if (dynamic_board_cnt_ > 0) MeshArchetypeStore::upload_inst_data(meshes_.window_board_mesh, b_inst, dynamic_board_cnt_);
+
+    scratch_inst_.clear();
+    for (const auto& m : coop->markers()) {
+        if (!m.active || dynamic_marker_cnt_ >= 64u) continue;
+        scratch_inst_.push_back(m.pos.x - origin.origin_x);
+        scratch_inst_.push_back(m.pos.y);
+        scratch_inst_.push_back(m.pos.z - origin.origin_z);
+        scratch_inst_.push_back(write_prop_ram(m.kind == MarkerKind::FakeWendigoBlaze ? 911 : (m.lit ? 905 : 901), m.yaw));
+        dynamic_marker_cnt_++;
+    }
+    if (dynamic_marker_cnt_ > 0) MeshArchetypeStore::upload_inst_data(meshes_.marker_mesh, scratch_inst_.data(), dynamic_marker_cnt_);
+
+    scratch_inst_.clear();
+    for (const auto& c : coop->carcasses()) {
+        if (!c.active || dynamic_carcass_cnt_ >= 16u) continue;
+        scratch_inst_.push_back(c.pos.x - origin.origin_x);
+        scratch_inst_.push_back(c.pos.y);
+        scratch_inst_.push_back(c.pos.z - origin.origin_z);
+        scratch_inst_.push_back(write_prop_ram(940, c.yaw));
+        dynamic_carcass_cnt_++;
+    }
+    if (dynamic_carcass_cnt_ > 0) MeshArchetypeStore::upload_inst_data(meshes_.carcass_mesh, scratch_inst_.data(), dynamic_carcass_cnt_);
+
+    float p_inst[16]{};
+    const auto& pls = coop->players();
+    for (int i = 1; i < CoopSurvivalSystem::MAX_PLAYERS; ++i) {
+        if (!pls[i].alive) continue;
+        p_inst[dynamic_mate_cnt_ * 4u + 0] = pls[i].pos.x - origin.origin_x;
+        p_inst[dynamic_mate_cnt_ * 4u + 1] = pls[i].pos.y + (pls[i].downed ? 0.15f : 0.0f);
+        p_inst[dynamic_mate_cnt_ * 4u + 2] = pls[i].pos.z - origin.origin_z;
+        p_inst[dynamic_mate_cnt_ * 4u + 3] = write_prop_ram(960 + i, pls[i].yaw);
+        dynamic_mate_cnt_++;
+    }
+    if (dynamic_mate_cnt_ > 0) MeshArchetypeStore::upload_inst_data(meshes_.survivor_mesh, p_inst, dynamic_mate_cnt_);
+    pak.upload_data_ram(data_ram_cpu_);
+}
+
+void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, float pitch, float time_sec,
+                                 const OriginState& origin, const CellStreamer& /*streamer*/,
+                                 const HeightClipmap& hclip, const Cascaded3DLightMap& c3d,
+                                 HeroShadowPass& hero_shadow, const WeatherSkySystem& weather,
+                                 const SkeletalMobs& mobs, PakAssetStore& pak,
+                                 const CullOutput& cull, const std::vector<LocalLightInject>& lights,
+                                 const EngineSettings& cfg, const std::vector<FootprintInst>& footprints,
+                                 Vec3 flash_dir, Vec3 camp_world_pos, uint32_t frame_idx, Vec4 cam_vel,
+                                 float beast_shake, const Vec4 splashes[4], const Vec4* splash_age, float cam_roll, float beast_terror,
+                                 const WildlifeVatSystem* wildlife, const CoopSurvivalSystem* coop) {
+    if (!cull.deadband_hit) pack_instances_to_ram(cull, origin, pak);
+    pack_coop_props(origin, coop, pak);
+
+    const AtmosphereState& atmo = weather.state();
+    float aspect = static_cast<float>(view_w) / std::max(1.0f, static_cast<float>(view_h));
+    Mat4 view = mat4_look(origin.rel_pos, yaw, pitch);
+    if (std::abs(cam_roll) > 1e-4f) {
+        Mat4 rz = Mat4::identity();
+        float cr = std::cos(cam_roll), sr = std::sin(cam_roll);
+        rz.m[0] = cr; rz.m[1] = sr;
+        rz.m[4] = -sr; rz.m[5] = cr;
+        view = mat4_mul(rz, view);
+    }
+    Mat4 proj = mat4_persp(46.0f * (3.14159265f / 180.0f), aspect, 0.3f, 540.0f);
+    Mat4 vp = mat4_mul(proj, view);
+    Mat4 inv_vp = Mat4::identity();
+    mat4_invert(vp, inv_vp);
+
+    uint32_t draws = 0;
+    float wind_mul = (weather.state().particle_intensity > 0.5f) ? 2.6f : 1.0f;
+
+    // -------------------------------------------------------------------------
+    // PASS 1: Ultra-Focused 512x512 Hero Dynamic Shadow Pass (0-18m Creatures & Overhangs!)
+    // -------------------------------------------------------------------------
+    Mat4 light_vp = hero_shadow.begin_pass(origin.rel_pos, atmo.sun_dir);
+    glUseProgram(prog_depth_);
+    glUniformMatrix4fv(uD_.lightVP, 1, GL_FALSE, light_vp.m);
+    glUniform2f(uD_.originXZ, origin.origin_x, origin.origin_z);
+    glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, pak.data_ram());
+    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, mobs.bone_tex());
+
+    glEnable(GL_CULL_FACE); glCullFace(GL_BACK);
+    glUniform1f(uD_.isMob, 0.0f);
+    if (!cull.shadow_trees.empty()) {
+        glBindVertexArray(meshes_.shadow_core_vao);
+        glDrawElementsInstanced(GL_TRIANGLES, meshes_.shadow_crown_cone.index_count, GL_UNSIGNED_SHORT, nullptr,
+                                static_cast<GLsizei>(cull.shadow_trees.size()));
+        draws++;
+        glBindVertexArray(meshes_.shadow_trunk_vao);
+        glDrawElementsInstanced(GL_TRIANGLES, meshes_.lod0_trunk_3d.index_count, GL_UNSIGNED_SHORT, nullptr,
+                                static_cast<GLsizei>(cull.shadow_trees.size()));
+        draws++;
+    }
+    if (!cull.shadow_rocks.empty()) {
+        glBindVertexArray(meshes_.shadow_rock_vao);
+        glDrawElementsInstanced(GL_TRIANGLES, meshes_.rock_voronoi.index_count, GL_UNSIGNED_SHORT, nullptr,
+                                static_cast<GLsizei>(cull.shadow_rocks.size()));
+        draws++;
+    }
+    if (!cull.camps.empty()) {
+        glBindVertexArray(meshes_.camp_bevel.vao);
+        glDrawElementsInstanced(GL_TRIANGLES, meshes_.camp_bevel.index_count, GL_UNSIGNED_SHORT, nullptr, static_cast<GLsizei>(cull.camps.size()));
+        draws++;
+    }
+    if (std::hypot(static_cast<float>(origin.world_x) - HeightClipmap::TOWER_X,
+                   static_cast<float>(origin.world_z) - HeightClipmap::TOWER_Z) < 42.0f) {
+        glBindVertexArray(meshes_.shadow_tower_vao);
+        glDrawElementsInstanced(GL_TRIANGLES, meshes_.watchtower_mesh.index_count, GL_UNSIGNED_SHORT, nullptr, 1);
+        draws++;
+    }
+    if (std::hypot(static_cast<float>(origin.world_x) - HeightClipmap::BRIDGE_X,
+                   static_cast<float>(origin.world_z) - HeightClipmap::bridge_center_z()) < 42.0f) {
+        glBindVertexArray(meshes_.shadow_bridge_vao);
+        glDrawElementsInstanced(GL_TRIANGLES, meshes_.bridge_mesh.index_count, GL_UNSIGNED_SHORT, nullptr, 1);
+        draws++;
+    }
+    if (std::hypot(static_cast<float>(origin.world_x) - HeightClipmap::CABIN_X,
+                   static_cast<float>(origin.world_z) - HeightClipmap::CABIN_Z) < 42.0f) {
+        glBindVertexArray(meshes_.shadow_cabin_vao);
+        glDrawElementsInstanced(GL_TRIANGLES, meshes_.cabin_mesh.index_count, GL_UNSIGNED_SHORT, nullptr, 1);
+        draws++;
+    }
+    glDisable(GL_CULL_FACE);
+    if (!mobs.mobs().empty()) {
+        glUniform1f(uD_.isMob, 1.0f);
+        glUniform1i(uD_.boneBase, 0);
+        glUniform1i(uD_.boneStride, SkeletalMobs::BONES_PER_MOB);
+        glBindVertexArray(mobs.mesh_vao());
+        glDrawElementsInstanced(GL_TRIANGLES, mobs.index_count(), GL_UNSIGNED_SHORT, nullptr, static_cast<GLsizei>(mobs.mobs().size()));
+        draws++;
+    }
+    if (mobs.wendigo_vao() && mobs.wendigo_index_count() > 0) {
+        glUniform1f(uD_.isMob, 1.0f);
+        glUniform1i(uD_.boneBase, SkeletalMobs::WENDIGO_BONE_BASE);
+        glUniform1i(uD_.boneStride, SkeletalMobs::WENDIGO_BONES);
+        glBindVertexArray(mobs.wendigo_vao());
+        glDrawElementsInstanced(GL_TRIANGLES, mobs.wendigo_index_count(), GL_UNSIGNED_SHORT, nullptr, 1);
+        draws++;
+    }
+    hero_shadow.end_pass();
+
+    // -------------------------------------------------------------------------
+    // PASS 2: Solid Opaque HSR World FIRST (with shared helper + quarter-res Planar Water Mirror FBO!)
+    // -------------------------------------------------------------------------
+    glUseProgram(prog_world_);
+    glUniformMatrix4fv(uW_.lightVP, 1, GL_FALSE, light_vp.m);
+    glUniform2f(uW_.originXZ, origin.origin_x, origin.origin_z);
+    float snap_x = std::floor(origin.rel_pos.x / 16.0f) * 16.0f, snap_z = std::floor(origin.rel_pos.z / 16.0f) * 16.0f;
+    glUniform2f(uW_.terrainSnap, snap_x, snap_z);
+    glUniform3f(uW_.heightClip, hclip.min_x(), hclip.min_z(), hclip.inv_span());
+    glUniform2f(uW_.lutPhase, origin.lut_phase.x, origin.lut_phase.y);
+    glUniform3f(uW_.sunDir, atmo.sun_dir.x, atmo.sun_dir.y, atmo.sun_dir.z);
+    glUniform3f(uW_.sunCol, atmo.sun_col.x, atmo.sun_col.y, atmo.sun_col.z);
+    glUniform3f(uW_.shSky, atmo.sh_sky.x, atmo.sh_sky.y, atmo.sh_sky.z);
+    glUniform3f(uW_.shGround, atmo.sh_ground.x, atmo.sh_ground.y, atmo.sh_ground.z);
+    glUniform3f(uW_.shBounce, atmo.sh_bounce.x, atmo.sh_bounce.y, atmo.sh_bounce.z);
+    glUniform3f(uW_.skyTopCol, atmo.sky_top.x, atmo.sky_top.y, atmo.sky_top.z);
+    glUniform3f(uW_.horizonCol, atmo.horizon_col.x, atmo.horizon_col.y, atmo.horizon_col.z);
+    glUniform1f(uW_.time, time_sec);
+    glUniform1f(uW_.windMul, wind_mul);
+    glUniform1f(uW_.moveSpd, cam_vel.w);
+    glUniform1i(uW_.biomeRow, atmo.biome_row);
+    glUniform1i(uW_.boneBase, 0);
+    glUniform1i(uW_.boneStride, SkeletalMobs::BONES_PER_MOB);
+    glUniform4f(uW_.beastPos, mobs.wendigo_pos().x - origin.origin_x, mobs.wendigo_pos().y, mobs.wendigo_pos().z - origin.origin_z, beast_shake);
+    float sp_arr[16]{};
+    if (splashes) {
+        for (int i = 0; i < 4; ++i) {
+            sp_arr[i * 4 + 0] = splashes[i].x - origin.origin_x;
+            sp_arr[i * 4 + 1] = splashes[i].y;
+            sp_arr[i * 4 + 2] = splashes[i].z - origin.origin_z;
+            sp_arr[i * 4 + 3] = splashes[i].w;
+        }
+    }
+    glUniform4fv(uW_.splashes, 4, sp_arr);
+    Vec4 sa = splash_age ? *splash_age : Vec4{0.25f, 0.25f, 0.25f, 0.25f};
+    glUniform4f(uW_.splashAge, sa.x, sa.y, sa.z, sa.w);
+    glUniform2f(uW_.windOffset, atmo.cloud_wind_offset.x, atmo.cloud_wind_offset.y);
+    glUniform4f(uW_.weatherVec, atmo.cloud_cover, atmo.wetness, atmo.fog_start, atmo.fog_end);
+    glUniform4f(uW_.coldSnap, cfg.stat_cold_snap, atmo.snow_accum, atmo.light_glare, cfg.frozen_river ? 1.0f : 0.0f);
+    glUniform1f(uW_.exposure, atmo.cpu_exposure);
+
+    for (int i = 0; i < 4; ++i) {
+        const auto& sp = c3d.cascade(i);
+        const auto& psp = c3d.prev_cascade(i);
+        glUniform4f(uW_.casc[i], sp.min_x - origin.origin_x, sp.min_z - origin.origin_z, sp.inv_span, sp.inv_span);
+        glUniform4f(uW_.cascPrev[i], psp.min_x - origin.origin_x, psp.min_z - origin.origin_z, psp.inv_span, c3d.blend_t(i));
+    }
+    glUniform4f(uW_.cascSlot,
+                static_cast<float>(c3d.cur_slot(0) * 4),
+                static_cast<float>(c3d.cur_slot(1) * 4),
+                static_cast<float>(c3d.cur_slot(2) * 4),
+                static_cast<float>(c3d.cur_slot(3) * 4));
+    glUniform4f(uW_.reflBounds,
+                pak.refl_min_x() - origin.origin_x, pak.refl_min_z() - origin.origin_z,
+                1.0f / PakAssetStore::REFL_SPAN, 1.0f / PakAssetStore::REFL_SPAN);
+
+    int lc = static_cast<int>(std::min<size_t>(4, lights.size()));
+    glUniform1i(uW_.cellLightCount, lc);
+    float lpos[16]{}, lcol[16]{};
+    for (int i = 0; i < lc; ++i) {
+        lpos[i * 4 + 0] = lights[i].wx - origin.origin_x; lpos[i * 4 + 1] = lights[i].wy;
+        lpos[i * 4 + 2] = lights[i].wz - origin.origin_z; lpos[i * 4 + 3] = 1.0f / (lights[i].radius * lights[i].radius);
+        bool is_spot = (cfg.flash_active && i == 2);
+        lcol[i * 4 + 0] = lights[i].r; lcol[i * 4 + 1] = lights[i].g; lcol[i * 4 + 2] = lights[i].b;
+        lcol[i * 4 + 3] = is_spot ? 2.0f : 1.0f;
+    }
+    glUniform4fv(uW_.cellLightsPos, 4, lpos);
+    glUniform4fv(uW_.cellLightsCol, 4, lcol);
+    glUniform3f(uW_.flashDir, flash_dir.x, flash_dir.y, flash_dir.z);
+
+    // Bind Fragment Taps (0..4) + Vertex Tables (5..8)
+    glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D_ARRAY, pak.pbr_array());
+    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D_ARRAY, c3d.texture());
+    glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, pak.noise_lut());
+    glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_2D, pak.refl_map());
+    glActiveTexture(GL_TEXTURE4); glBindTexture(GL_TEXTURE_2D, hero_shadow.shadow_tex());
+    glActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, hclip.texture());
+    glActiveTexture(GL_TEXTURE6); glBindTexture(GL_TEXTURE_2D, pak.data_ram());
+    glActiveTexture(GL_TEXTURE7); glBindTexture(GL_TEXTURE_2D, pak.biome_lut());
+    glActiveTexture(GL_TEXTURE8); glBindTexture(GL_TEXTURE_2D, mobs.bone_tex());
+
+    auto draw_inst = [&](const StaticInstancedMesh& m, size_t cnt) {
+        if (cnt == 0) return;
+        glBindVertexArray(m.vao);
+        glDrawElementsInstanced(GL_TRIANGLES, m.index_count, GL_UNSIGNED_SHORT, nullptr, static_cast<GLsizei>(cnt));
+        draws++;
+    };
+
+    float fx = std::sin(yaw), fz = -std::cos(yaw);
+    auto draw_opaque_world = [&](const Mat4& pass_vp, Vec3 pass_cam, float pix_h, bool is_refl_pass) {
+        glUseProgram(prog_world_);
+        glUniformMatrix4fv(uW_.viewProj, 1, GL_FALSE, pass_vp.m);
+        glUniform3f(uW_.camPos, pass_cam.x, pass_cam.y, pass_cam.z);
+        glUniform1f(uW_.minPixRad, 0.65f / pix_h);
+        glUniform1f(uW_.pomOn, (!is_refl_pass && cfg.pom_enabled) ? 1.0f : 0.0f);
+        glUniform1f(uW_.simplePass, is_refl_pass ? 1.0f : 0.0f);
+        glUniform1f(uW_.lodScale, cfg.lod_scale());
+
+        // Front-to-back opaque ordering + hardware backface culling on verified CCW closed geometry for Mali Early-Z!
+        glEnable(GL_CULL_FACE); glCullFace(GL_BACK);
+        glUniform1f(uW_.passMode, 1.0f);
+        if (!is_refl_pass) draw_inst(meshes_.lod0_trunk_3d, cull.trunks_3d.size());
+        if (!is_refl_pass) draw_inst(meshes_.camp_bevel, cull.camps.size());
+        if (!is_refl_pass) draw_inst(meshes_.rock_voronoi, cull.rocks.size());
+        if (std::hypot(static_cast<float>(origin.world_x) - HeightClipmap::TOWER_X,
+                       static_cast<float>(origin.world_z) - HeightClipmap::TOWER_Z) < 320.0f) {
+            draw_inst(meshes_.watchtower_mesh, 1u);
+        }
+        if (std::hypot(static_cast<float>(origin.world_x) - HeightClipmap::BRIDGE_X,
+                       static_cast<float>(origin.world_z) - HeightClipmap::bridge_center_z()) < 260.0f) {
+            draw_inst(meshes_.bridge_mesh, 1u);
+        }
+        if (std::hypot(static_cast<float>(origin.world_x) - HeightClipmap::CABIN_X,
+                       static_cast<float>(origin.world_z) - HeightClipmap::CABIN_Z) < 260.0f) {
+            draw_inst(meshes_.cabin_mesh, 1u);
+            if (!is_refl_pass && dynamic_board_cnt_ > 0) draw_inst(meshes_.window_board_mesh, dynamic_board_cnt_);
+        }
+        if (!is_refl_pass && dynamic_marker_cnt_ > 0) draw_inst(meshes_.marker_mesh, dynamic_marker_cnt_);
+        if (!is_refl_pass && dynamic_carcass_cnt_ > 0) draw_inst(meshes_.carcass_mesh, dynamic_carcass_cnt_);
+        if (!is_refl_pass && dynamic_mate_cnt_ > 0) draw_inst(meshes_.survivor_mesh, dynamic_mate_cnt_);
+        draw_inst(meshes_.lod0_core, cull.lod0_cores.size());
+
+        Vec4 fplanes[6]; extract_frustum_planes(pass_vp, fplanes);
+        glUniform1f(uW_.passMode, 0.0f);
+        for (const auto& ts : meshes_.terrain_sectors) {
+            if (ts.level > 1) continue;
+            if (is_refl_pass && ts.level == 0) continue;
+            Vec3 mn{snap_x + (ts.sx < 0 ? -ts.max_r : 0.0f), -25.0f, snap_z + (ts.sz < 0 ? -ts.max_r : 0.0f)};
+            Vec3 mx{snap_x + (ts.sx > 0 ? ts.max_r : 0.0f), 45.0f, snap_z + (ts.sz > 0 ? ts.max_r : 0.0f)};
+            if (test_aabb_frustum(mn, mx, fplanes)) {
+                glBindVertexArray(ts.vao); glDrawElements(GL_TRIANGLES, ts.index_count, GL_UNSIGNED_SHORT, nullptr); draws++;
+            }
+        }
+
+        glUniform1f(uW_.passMode, 1.0f);
+        draw_inst(meshes_.lod1_crown, cull.lod1.size());
+
+        glUniform1f(uW_.passMode, 0.0f);
+        for (const auto& ts : meshes_.terrain_sectors) {
+            if (ts.level < 2) continue;
+            if (is_refl_pass && ts.level >= 4) continue;
+            Vec3 mn{snap_x + (ts.sx < 0 ? -ts.max_r : 0.0f), -25.0f, snap_z + (ts.sz < 0 ? -ts.max_r : 0.0f)};
+            Vec3 mx{snap_x + (ts.sx > 0 ? ts.max_r : 0.0f), 45.0f, snap_z + (ts.sz > 0 ? ts.max_r : 0.0f)};
+            if (test_aabb_frustum(mn, mx, fplanes)) {
+                glBindVertexArray(ts.vao); glDrawElements(GL_TRIANGLES, ts.index_count, GL_UNSIGNED_SHORT, nullptr); draws++;
+            }
+        }
+
+        glUniform1f(uW_.passMode, 1.0f);
+        if (!is_refl_pass) draw_inst(meshes_.lod2_spire, cull.lod2.size());
+
+        glDisable(GL_CULL_FACE);
+        draw_inst(meshes_.trunk_sdf, cull.trunks.size());
+
+        glEnable(GL_CULL_FACE); glCullFace(GL_BACK);
+        if (!is_refl_pass && !mobs.mobs().empty()) {
+            glUniform1f(uW_.passMode, 4.0f);
+            glUniform1i(uW_.boneBase, 0);
+            glUniform1i(uW_.boneStride, SkeletalMobs::BONES_PER_MOB);
+            glBindVertexArray(mobs.mesh_vao());
+            glDrawElementsInstanced(GL_TRIANGLES, mobs.index_count(), GL_UNSIGNED_SHORT, nullptr, static_cast<GLsizei>(mobs.mobs().size()));
+            draws++;
+        }
+        if (!is_refl_pass && mobs.wendigo_vao() && mobs.wendigo_index_count() > 0) {
+            glUniform1f(uW_.passMode, 4.0f);
+            glUniform1i(uW_.boneBase, SkeletalMobs::WENDIGO_BONE_BASE);
+            glUniform1i(uW_.boneStride, SkeletalMobs::WENDIGO_BONES);
+            glBindVertexArray(mobs.wendigo_vao());
+            glDrawElementsInstanced(GL_TRIANGLES, mobs.wendigo_index_count(), GL_UNSIGNED_SHORT, nullptr, 1);
+            draws++;
+        }
+        if (!is_refl_pass && wildlife && wildlife->visible_count() > 0 && wildlife->vao()) {
+            glUniform1f(uW_.passMode, 6.0f);
+            glActiveTexture(GL_TEXTURE8); glBindTexture(GL_TEXTURE_2D, wildlife->vat_tex());
+            glBindVertexArray(wildlife->vao());
+            glDrawElementsInstanced(GL_TRIANGLES, wildlife->index_count(), GL_UNSIGNED_SHORT, nullptr, static_cast<GLsizei>(wildlife->visible_count()));
+            glBindTexture(GL_TEXTURE_2D, mobs.bone_tex());
+            draws++;
+        }
+        glDisable(GL_CULL_FACE);
+
+        glUniform1f(uW_.passMode, 2.0f);
+        for (const auto& hw : meshes_.horizon_wedges) {
+            if (hw.dir_x * fx + hw.dir_z * fz > (is_refl_pass ? 0.05f : -0.25f)) {
+                glBindVertexArray(hw.vao); glDrawElements(GL_TRIANGLES, hw.index_count, GL_UNSIGNED_SHORT, nullptr); draws++;
+            }
+        }
+
+        if (!is_refl_pass && !cull.grass_rel.empty()) {
+            glUniform1f(uW_.passMode, 3.0f);
+            glBindVertexArray(meshes_.grass_vao);
+            glDrawElementsInstanced(GL_TRIANGLES, meshes_.grass_idx_count, GL_UNSIGNED_SHORT, nullptr,
+                                    static_cast<GLsizei>(std::min<size_t>(cull.grass_rel.size(), 4096u)));
+            draws++;
+        }
+    };
+
+    // Quarter-Res Shore Planar Reflection Pass (256x128 RGBA8 + oblique clip + invalidated depth!)
+    float d_river = HeightClipmap::river_perp_dist(static_cast<float>(origin.world_x), static_cast<float>(origin.world_z))
+                  - HeightClipmap::river_half_width(static_cast<float>(origin.world_x));
+    float water_plane_y = HeightClipmap::RIVER_Y;
+    if (!cull.waters.empty() && origin.world_y >= cull.waters[0].y + 0.1f &&
+        (cull.waters[0].dist < 11.0f || d_river >= 68.0f)) {
+        water_plane_y = cull.waters[0].y;
+    }
+    bool near_water = (!cull.waters.empty() || d_river < 135.0f);
+    float dist_to_water = (water_plane_y == HeightClipmap::RIVER_Y || cull.waters.empty()) ? d_river : cull.waters[0].dist;
+    float max_water_d = (water_plane_y == HeightClipmap::RIVER_Y) ? 135.0f : 52.0f;
+    float fade_span = (water_plane_y == HeightClipmap::RIVER_Y) ? 30.0f : 14.0f;
+    float dist_fade = clampf((max_water_d - dist_to_water) / fade_span, 0.0f, 1.0f);
+    float alt_fade = clampf((static_cast<float>(origin.world_y) - water_plane_y - 0.15f) / 1.35f, 0.0f, 1.0f);
+    float refl_fade = (cfg.refl_on && near_water) ? (dist_fade * alt_fade) : 0.0f;
+    Mat4 refl_std_vp = vp;
+    bool refl_ok = false;
+    // 60Hz Planar Water Mirror FBO (224x104, zero 30Hz motion jitter!)
+    if (refl_fade > 0.01f && ensure_refl_fbo(224, 104)) {
+        Vec3 refl_cam{origin.rel_pos.x, 2.0f * water_plane_y - origin.rel_pos.y, origin.rel_pos.z};
+        Mat4 refl_view = mat4_look(refl_cam, yaw, -pitch);
+        refl_std_vp = mat4_mul(proj, refl_view);
+        Mat4 refl_inv_vp = Mat4::identity(), inv_rv = Mat4::identity(), obl_proj = proj;
+        if (mat4_invert(refl_std_vp, refl_inv_vp) && mat4_invert(refl_view, inv_rv)) {
+            Vec4 pw{0.0f, 1.0f, 0.0f, -(water_plane_y - 0.06f)};
+            Vec4 p_view{
+                inv_rv.m[0]*pw.x + inv_rv.m[1]*pw.y + inv_rv.m[2]*pw.z  + inv_rv.m[3]*pw.w,
+                inv_rv.m[4]*pw.x + inv_rv.m[5]*pw.y + inv_rv.m[6]*pw.z  + inv_rv.m[7]*pw.w,
+                inv_rv.m[8]*pw.x + inv_rv.m[9]*pw.y + inv_rv.m[10]*pw.z + inv_rv.m[11]*pw.w,
+                inv_rv.m[12]*pw.x + inv_rv.m[13]*pw.y + inv_rv.m[14]*pw.z + inv_rv.m[15]*pw.w
+            };
+            if (mat4_oblique_near_plane(proj, p_view, obl_proj)) {
+                Mat4 refl_obl_vp = mat4_mul(obl_proj, refl_view);
+                glBindFramebuffer(GL_FRAMEBUFFER, refl_fbo_);
+                glViewport(0, 0, 224, 104);
+                glClearColor(atmo.horizon_col.x, atmo.horizon_col.y, atmo.horizon_col.z, 1.0f);
+                glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+                glDisable(GL_BLEND); glDisable(GL_CULL_FACE);
+
+                // Sky behind mirror first (GL_ALWAYS with standard projection so clouds & horizon aurora match!)
+                glEnable(GL_DEPTH_TEST); glDepthFunc(GL_ALWAYS); glDepthMask(GL_FALSE);
+                glUseProgram(prog_sky_);
+                glUniformMatrix4fv(uS_.invViewProj, 1, GL_FALSE, refl_inv_vp.m);
+                glUniform3f(uS_.camPos, refl_cam.x, refl_cam.y, refl_cam.z);
+                glUniform3f(uS_.sunDir, atmo.sun_dir.x, atmo.sun_dir.y, atmo.sun_dir.z);
+                glUniform3f(uS_.sunCol, atmo.sun_col.x, atmo.sun_col.y, atmo.sun_col.z);
+                glUniform3f(uS_.shSky, atmo.sh_sky.x, atmo.sh_sky.y, atmo.sh_sky.z);
+                glUniform2f(uS_.windOffset, atmo.cloud_wind_offset.x, atmo.cloud_wind_offset.y);
+                glUniform1f(uS_.cloudCover, atmo.cloud_cover);
+                glUniform1f(uS_.aurora, atmo.night_aurora);
+                glUniform1f(uS_.exposure, atmo.cpu_exposure);
+                glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, weather.sky_lut_tex());
+                glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, pak.noise_lut());
+                glBindVertexArray(empty_vao_); glDrawArrays(GL_TRIANGLES, 0, 3); draws++;
+
+                // Clipped inverted world geometry (re-bind fragment textures after sky pass!)
+                glDepthFunc(GL_LESS); glDepthMask(GL_TRUE);
+                glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D_ARRAY, pak.pbr_array());
+                glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D_ARRAY, c3d.texture());
+                glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, pak.noise_lut());
+                draw_opaque_world(refl_obl_vp, refl_cam, 104.0f, true);
+
+                const GLenum disc_r[1] = {GL_DEPTH_ATTACHMENT};
+                glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, disc_r);
+                refl_ok = true;
+            }
+        }
+    }
+
+    // Compute screen-space Monster Focus UV for Adrenaline Tunnel Vision blur!
+    Vec4 beast_focus{0.5f, 0.5f, aspect, 0.0f};
+    float tunnel_amt = clampf((beast_terror - 0.48f) / 0.46f, 0.0f, 1.0f) * (cfg.blur_level > 0 ? 1.0f : 0.0f);
+    if (tunnel_amt > 0.02f) {
+        Vec3 b_head{mobs.wendigo_pos().x - origin.origin_x, mobs.wendigo_pos().y + 4.95f, mobs.wendigo_pos().z - origin.origin_z};
+        Vec4 bc{
+            vp.m[0]*b_head.x + vp.m[4]*b_head.y + vp.m[8]*b_head.z  + vp.m[12],
+            vp.m[1]*b_head.x + vp.m[5]*b_head.y + vp.m[9]*b_head.z  + vp.m[13],
+            vp.m[2]*b_head.x + vp.m[6]*b_head.y + vp.m[10]*b_head.z + vp.m[14],
+            vp.m[3]*b_head.x + vp.m[7]*b_head.y + vp.m[11]*b_head.z + vp.m[15]
+        };
+        if (bc.w > 0.25f) {
+            float sx = (bc.x / bc.w) * 0.5f + 0.5f;
+            float sy = (bc.y / bc.w) * 0.5f + 0.5f;
+            float in_view = clampf(1.0f - std::max(std::abs(sx - 0.5f), std::abs(sy - 0.5f)) * 1.15f, 0.0f, 1.0f);
+            beast_focus.x = 0.5f + (sx - 0.5f) * in_view;
+            beast_focus.y = 0.5f + (sy - 0.5f) * in_view;
+        }
+        beast_focus.w = tunnel_amt;
+    }
+
+    // Bind main scene framebuffer & render main world (skip offscreen FBO completely when BLUR & TUNNEL OFF!)
+    bool cam_moving = !has_prev_cam_ || std::abs(yaw - prev_yaw_) > 0.0005f || std::abs(pitch - prev_pitch_) > 0.0005f
+        || std::hypot(cam_vel.x, cam_vel.y, cam_vel.z) > 0.08f || prev_ox_ != origin.origin_x || prev_oz_ != origin.origin_z;
+    bool use_fbo = (prog_post_ != 0) && ((cfg.blur_strength() >= 0.05f && cam_moving) || tunnel_amt > 0.04f) && ensure_scene_fbo(view_w, view_h);
+    glBindFramebuffer(GL_FRAMEBUFFER, use_fbo ? scene_fbo_ : 0);
+    glViewport(0, 0, view_w, view_h);
+    glClearColor(atmo.horizon_col.x, atmo.horizon_col.y, atmo.horizon_col.z, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LESS); glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND); glDisable(GL_CULL_FACE);
+
+    glUseProgram(prog_world_);
+    glUniformMatrix4fv(uW_.reflVP, 1, GL_FALSE, refl_std_vp.m);
+    glUniform1f(uW_.reflPlaneY, refl_ok ? water_plane_y : -9999.0f);
+    glUniform1f(uW_.reflFade, refl_ok ? refl_fade : 0.0f);
+    draw_opaque_world(vp, origin.rel_pos, std::max(360.0f, static_cast<float>(view_h)), false);
+
+    // -------------------------------------------------------------------------
+    // PASS 3: Isolated 0-17.5m Scots-Pine Twig Fringe (Clean Alpha Cutout!)
+    // -------------------------------------------------------------------------
+    if (!cull.lod0_fringe_cutout.empty()) {
+        glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+        glUseProgram(prog_cutout_);
+        glUniformMatrix4fv(uC_.viewProj, 1, GL_FALSE, vp.m);
+        glUniform3f(uC_.camPos, origin.rel_pos.x, origin.rel_pos.y, origin.rel_pos.z);
+        glUniform2f(uC_.originXZ, origin.origin_x, origin.origin_z);
+        glUniform3f(uC_.sunDir, atmo.sun_dir.x, atmo.sun_dir.y, atmo.sun_dir.z);
+        glUniform3f(uC_.sunCol, atmo.sun_col.x, atmo.sun_col.y, atmo.sun_col.z);
+        glUniform3f(uC_.shSky, atmo.sh_sky.x, atmo.sh_sky.y, atmo.sh_sky.z);
+        glUniform3f(uC_.skyTopCol, atmo.sky_top.x, atmo.sky_top.y, atmo.sky_top.z);
+        glUniform3f(uC_.horizonCol, atmo.horizon_col.x, atmo.horizon_col.y, atmo.horizon_col.z);
+        glUniform1f(uC_.passMode, 1.0f);
+        glUniform1f(uC_.time, time_sec);
+        glUniform1f(uC_.windMul, wind_mul);
+        glUniform1i(uC_.biomeRow, atmo.biome_row);
+        glUniform1f(uC_.exposure, atmo.cpu_exposure);
+        const auto& sp0 = c3d.cascade(0);
+        glUniform4f(uC_.casc0, sp0.min_x - origin.origin_x, sp0.min_z - origin.origin_z, sp0.inv_span, sp0.inv_span);
+        glUniform1f(uC_.cascSlot0, static_cast<float>(c3d.cur_slot(0) * 4));
+        glUniform1f(uC_.lodScale, cfg.lod_scale());
+        glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, pak.twig_cutout());
+        glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D_ARRAY, c3d.texture());
+        draw_inst(meshes_.lod0_twig_card, cull.lod0_fringe_cutout.size());
+    }
+
+    // -------------------------------------------------------------------------
+    // PASS 4: Contact Shadow Decals + Persistent Terrain-Conforming Snow Footstep Trails (0 Fragment Taps!)
+    // -------------------------------------------------------------------------
+    if (!mobs.mobs().empty() || !footprints.empty()) {
+        glUseProgram(prog_decal_);
+        glUniformMatrix4fv(uDec_.viewProj, 1, GL_FALSE, vp.m);
+        glUniform3f(uDec_.camPos, origin.rel_pos.x, origin.rel_pos.y, origin.rel_pos.z);
+        glUniform2f(uDec_.originXZ, origin.origin_x, origin.origin_z);
+        glUniform3f(uDec_.heightClip, hclip.min_x(), hclip.min_z(), hclip.inv_span());
+        glUniform3f(uDec_.sunDir, atmo.sun_dir.x, atmo.sun_dir.y, atmo.sun_dir.z);
+        glUniform3f(uDec_.sunCol, atmo.sun_col.x, atmo.sun_col.y, atmo.sun_col.z);
+        glUniform3f(uDec_.shSky, atmo.sh_sky.x, atmo.sh_sky.y, atmo.sh_sky.z);
+        glActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, hclip.texture());
+
+        if (!mobs.mobs().empty() || mobs.wendigo_vao()) {
+            size_t total_c = mobs.mobs().size() + (mobs.wendigo_vao() ? 1u : 0u);
+            scratch_decals_.resize(total_c * 4u);
+            for (size_t i = 0; i < mobs.mobs().size(); ++i) {
+                scratch_decals_[i * 4u + 0] = mobs.mobs()[i].world_pos.x - origin.origin_x;
+                scratch_decals_[i * 4u + 1] = mobs.mobs()[i].world_pos.y;
+                scratch_decals_[i * 4u + 2] = mobs.mobs()[i].world_pos.z - origin.origin_z;
+                scratch_decals_[i * 4u + 3] = mobs.mobs()[i].contact_rad;
+            }
+            if (mobs.wendigo_vao()) {
+                size_t wi = mobs.mobs().size();
+                scratch_decals_[wi * 4u + 0] = mobs.wendigo_pos().x - origin.origin_x;
+                scratch_decals_[wi * 4u + 1] = mobs.wendigo_pos().y;
+                scratch_decals_[wi * 4u + 2] = mobs.wendigo_pos().z - origin.origin_z;
+                scratch_decals_[wi * 4u + 3] = mobs.wendigo_contact_rad();
+            }
+            MeshArchetypeStore::upload_inst_data(meshes_.contact_decal, scratch_decals_.data(), static_cast<uint32_t>(total_c));
+            glUniform1f(uDec_.decalMode, 0.0f);
+            glEnable(GL_BLEND); glBlendFunc(GL_DST_COLOR, GL_ZERO); glDepthMask(GL_FALSE);
+            glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(-1.5f, -1.5f);
+            draw_inst(meshes_.contact_decal, total_c);
+            glDisable(GL_POLYGON_OFFSET_FILL);
+        }
+        if (!footprints.empty()) {
+            size_t f_cnt = std::min<size_t>(footprints.size(), 256u);
+            scratch_decals_.resize(f_cnt * 4u);
+            size_t start_i = footprints.size() - f_cnt;
+            for (size_t i = 0; i < f_cnt; ++i) {
+                const auto& fp = footprints[start_i + i];
+                float life = clampf(1.0f - std::max(0.0f, fp.age_sec - 70.0f) / 25.0f, 0.05f, 1.0f);
+                scratch_decals_[i * 4u + 0] = static_cast<float>(fp.wx - origin.origin_x);
+                scratch_decals_[i * 4u + 1] = static_cast<float>(fp.wz - origin.origin_z);
+                scratch_decals_[i * 4u + 2] = fp.yaw;
+                scratch_decals_[i * 4u + 3] = (std::abs(fp.side) > 1.5f)
+                    ? (fp.side >= 0.0f ? (2.0f + life) : -(2.0f + life))
+                    : (fp.side * life);
+            }
+            MeshArchetypeStore::upload_inst_data(meshes_.footprint_decal, scratch_decals_.data(), static_cast<uint32_t>(f_cnt));
+            glUniform1f(uDec_.decalMode, 1.0f);
+            glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); glDepthMask(GL_FALSE);
+            glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(-2.0f, -2.0f);
+            draw_inst(meshes_.footprint_decal, f_cnt);
+            glDisable(GL_POLYGON_OFFSET_FILL);
+        }
+        glDisable(GL_BLEND); glDepthMask(GL_TRUE);
+    }
+
+    // -------------------------------------------------------------------------
+    // PASS 5: GL_LEQUAL z=1.0 Dual-Scroll Dynamic Sky + Clouds + Aurora + Sun Shafts + Weather!
+    // -------------------------------------------------------------------------
+    glDepthFunc(GL_LEQUAL); glDepthMask(GL_FALSE);
+    glUseProgram(prog_sky_);
+    glUniformMatrix4fv(uS_.invViewProj, 1, GL_FALSE, inv_vp.m);
+    glUniform3f(uS_.camPos, origin.rel_pos.x, origin.rel_pos.y, origin.rel_pos.z);
+    glUniform3f(uS_.sunDir, atmo.sun_dir.x, atmo.sun_dir.y, atmo.sun_dir.z);
+    glUniform3f(uS_.sunCol, atmo.sun_col.x, atmo.sun_col.y, atmo.sun_col.z);
+    glUniform3f(uS_.shSky, atmo.sh_sky.x, atmo.sh_sky.y, atmo.sh_sky.z);
+    glUniform2f(uS_.windOffset, atmo.cloud_wind_offset.x, atmo.cloud_wind_offset.y);
+    glUniform1f(uS_.cloudCover, atmo.cloud_cover);
+    glUniform1f(uS_.aurora, atmo.night_aurora);
+    glUniform1f(uS_.exposure, atmo.cpu_exposure);
+    glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, weather.sky_lut_tex());
+    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, pak.noise_lut());
+    glBindVertexArray(empty_vao_); glDrawArrays(GL_TRIANGLES, 0, 3); draws++;
+
+    // PASS 5B: Translucent Crystal-Clear Pond & Flowing River Water (Planar Mirror Reflections!)
+    glDepthFunc(GL_LESS); glDepthMask(GL_FALSE);
+    glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glUseProgram(prog_world_);
+    glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D_ARRAY, pak.pbr_array());
+    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D_ARRAY, c3d.texture());
+    glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, pak.noise_lut());
+    glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_2D, refl_ok ? refl_tex_ : pak.refl_map());
+    glUniform1f(uW_.passMode, 1.0f);
+    draw_inst(meshes_.water_disc, cull.waters.size());
+    glUniform1f(uW_.passMode, 5.0f);
+    glBindVertexArray(meshes_.river_strip.vao);
+    glDrawElements(GL_TRIANGLES, meshes_.river_strip.index_count, GL_UNSIGNED_SHORT, nullptr);
+    draws++;
+    glDisable(GL_BLEND);
+
+    if (cfg.sun_rays_on && atmo.sun_dir.y > 0.04f && atmo.night_aurora < 0.5f && atmo.cloud_cover < 0.80f && prog_shafts_) {
+        glDepthFunc(GL_LEQUAL); glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE);
+        glUseProgram(prog_shafts_);
+        glUniformMatrix4fv(uSh_.viewProj, 1, GL_FALSE, inv_vp.m);
+        glUniform3f(uSh_.camPos, origin.rel_pos.x, origin.rel_pos.y, origin.rel_pos.z);
+        glUniform3f(uSh_.sunDir, atmo.sun_dir.x, atmo.sun_dir.y, atmo.sun_dir.z);
+        glUniform3f(uSh_.sunCol, atmo.sun_col.x, atmo.sun_col.y, atmo.sun_col.z);
+        const auto& sp0 = c3d.cascade(0);
+        glUniform4f(uSh_.casc0, sp0.min_x - origin.origin_x, sp0.min_z - origin.origin_z, sp0.inv_span, sp0.inv_span);
+        glUniform1f(uSh_.cascSlot0, static_cast<float>(c3d.cur_slot(0) * 4));
+        glUniform1f(uSh_.exposure, atmo.cpu_exposure);
+        glUniform2f(uSh_.windOffset, atmo.cloud_wind_offset.x, atmo.cloud_wind_offset.y);
+        glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D_ARRAY, c3d.texture());
+        glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, pak.noise_lut());
+        glBindVertexArray(empty_vao_); glDrawArrays(GL_TRIANGLES, 0, 3);
+        draws++;
+        glDisable(GL_BLEND);
+    }
+
+    // Unified Premultiplied Particle Pass: Cold Breath Vapor + Campfire Flames/Sparks + Optional Snow/Rain!
+    {
+        float cp_p = std::cos(pitch), sp_p = std::sin(pitch);
+        Vec3 cam_fwd{fx * cp_p, sp_p, fz * cp_p};
+        Vec3 cam_right{std::cos(yaw), 0.0f, std::sin(yaw)};
+        float cold_amt = (cfg.biome_row == 2) ? 0.35f : 1.0f;
+        int quad_cnt = (std::abs(atmo.particle_intensity) > 0.08f) ? 412 : 154;
+        glDepthFunc(GL_LESS); glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        glUseProgram(prog_weather_);
+        glUniformMatrix4fv(uWe_.viewProj, 1, GL_FALSE, vp.m);
+        glUniform3f(uWe_.camPos, origin.rel_pos.x, origin.rel_pos.y, origin.rel_pos.z);
+        glUniform3f(uWe_.camFwd, cam_fwd.x, cam_fwd.y, cam_fwd.z);
+        glUniform3f(uWe_.camRight, cam_right.x, cam_right.y, cam_right.z);
+        glUniform3f(uWe_.campPos, camp_world_pos.x - origin.origin_x, camp_world_pos.y, camp_world_pos.z - origin.origin_z);
+        glUniform4f(uWe_.camVel, cam_vel.x, cam_vel.y, cam_vel.z, cam_vel.w);
+        glUniform4fv(uWe_.splashes, 4, sp_arr);
+        glUniform4f(uWe_.splashAge, sa.x, sa.y, sa.z, sa.w);
+        glUniform3f(uWe_.sunDir, atmo.sun_dir.x, atmo.sun_dir.y, atmo.sun_dir.z);
+        glUniform3f(uWe_.sunCol, atmo.sun_col.x, atmo.sun_col.y, atmo.sun_col.z);
+        glUniform1f(uWe_.exposure, atmo.cpu_exposure);
+        const auto& sp0 = c3d.cascade(0);
+        glUniform4f(uWe_.casc0, sp0.min_x - origin.origin_x, sp0.min_z - origin.origin_z, sp0.inv_span, sp0.inv_span);
+        glUniform1f(uWe_.cascSlot0, static_cast<float>(c3d.cur_slot(0) * 4));
+        glUniform1f(uWe_.time, time_sec);
+        glUniform1f(uWe_.partMode, atmo.particle_intensity);
+        glUniform1f(uWe_.coldAmt, cold_amt);
+        float smoke_lvl = coop ? clampf(coop->cabin().stove_heat * 1.1f, 0.0f, 1.0f) : 0.85f;
+        glUniform4f(uWe_.cabinSmoke,
+                    HeightClipmap::CABIN_X + 1.65f - origin.origin_x,
+                    HeightClipmap::CABIN_BASE_Y + 5.30f,
+                    HeightClipmap::CABIN_Z + 1.15f - origin.origin_z, smoke_lvl);
+        glUniform3f(uWe_.shSky, atmo.sh_sky.x, atmo.sh_sky.y, atmo.sh_sky.z);
+        glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D_ARRAY, c3d.texture());
+        glBindVertexArray(empty_vao_); glDrawArrays(GL_TRIANGLES, 0, quad_cnt * 6); draws++;
+        glDisable(GL_BLEND);
+    }
+
+    // PASS 6A: Lightweight 3D Reprojected Camera Motion Blur Resolve onto Backbuffer 0 (<= 3 Taps!)
+    if (use_fbo) {
+        const GLenum disc[1] = {GL_DEPTH_ATTACHMENT};
+        glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, disc);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glViewport(0, 0, view_w, view_h);
+        glDisable(GL_DEPTH_TEST); glDepthMask(GL_FALSE); glDisable(GL_BLEND);
+
+        Mat4 reproj = Mat4::identity();
+        float blur_scale = 0.0f;
+        if (has_prev_cam_ && prev_ox_ == origin.origin_x && prev_oz_ == origin.origin_z) {
+            Vec3 prev_rel{
+                static_cast<float>(prev_wx_ - origin.origin_x),
+                static_cast<float>(prev_wy_),
+                static_cast<float>(prev_wz_ - origin.origin_z)
+            };
+            Mat4 prev_vp = mat4_mul(proj, mat4_look(prev_rel, prev_yaw_, prev_pitch_));
+            reproj = mat4_mul(prev_vp, inv_vp);
+            blur_scale = cfg.blur_strength();
+        }
+        glUseProgram(prog_post_);
+        glUniformMatrix4fv(uPost_.reprojMat, 1, GL_FALSE, reproj.m);
+        glUniform1f(uPost_.blurScale, blur_scale);
+        glUniform4f(uPost_.beastFocus, beast_focus.x, beast_focus.y, beast_focus.z, beast_focus.w);
+        glUniform1f(uPost_.time, time_sec);
+        glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, scene_tex_);
+        glBindVertexArray(empty_vao_);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        draws++;
+    }
+    prev_yaw_ = yaw; prev_pitch_ = pitch;
+    prev_ox_ = origin.origin_x; prev_oz_ = origin.origin_z;
+    prev_wx_ = origin.world_x; prev_wy_ = origin.world_y; prev_wz_ = origin.world_z;
+    has_prev_cam_ = true;
+
+    // -------------------------------------------------------------------------
+    // PASS 6B: Crisp Unblurred HUD Pills ([FLY] [CUT] [LIT] [SET]) + Optional Settings Drawer
+    // -------------------------------------------------------------------------
+    if (prog_hud_) {
+        glDisable(GL_DEPTH_TEST); glDepthMask(GL_FALSE);
+        glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glUseProgram(prog_hud_);
+        glUniform1f(uHud_.isFlying,    cfg.is_flying ? 1.0f : 0.0f);
+        glUniform1f(uHud_.pomOn,       cfg.pom_enabled ? 1.0f : 0.0f);
+        glUniform1f(uHud_.flashOn,     cfg.flash_active ? 1.0f : 0.0f);
+        glUniform1f(uHud_.menuOpen,    cfg.menu_open ? 1.0f : 0.0f);
+        glUniform1f(uHud_.blurLevel,   static_cast<float>(cfg.blur_level));
+        glUniform1f(uHud_.flashMode,   static_cast<float>(cfg.flash_mode));
+        glUniform1f(uHud_.raysOn,      cfg.sun_rays_on ? 1.0f : 0.0f);
+        glUniform1f(uHud_.reflOn,      cfg.refl_on ? 1.0f : 0.0f);
+        glUniform1f(uHud_.lodLevel,    static_cast<float>(cfg.lod_level));
+        glUniform1f(uHud_.showStats,   cfg.show_stats ? 1.0f : 0.0f);
+        glUniform1f(uHud_.timeMode,    static_cast<float>(cfg.time_preset));
+        glUniform1f(uHud_.weatherIdx,  static_cast<float>(cfg.weather_idx));
+        glUniform1f(uHud_.biomeIdx,    static_cast<float>(cfg.biome_row));
+        float shaded_px_k = static_cast<float>(view_w * view_h + (refl_ok ? 224 * 104 : 0)) * 0.001f;
+        glUniform1f(uHud_.statFps,     cfg.stat_fps);
+        glUniform1f(uHud_.statTrisK,   static_cast<float>(cfg.stat_tris) * 0.001f);
+        glUniform1f(uHud_.statPixelsK, shaded_px_k);
+        glUniform1f(uHud_.statDraws,   static_cast<float>(draws + 1));
+        glUniform4f(uHud_.survHud0, cfg.stat_temp_n, cfg.stat_dread_n, cfg.stat_spear_heat, cfg.stat_cold_snap);
+        glUniform4f(uHud_.survHud1, cfg.stat_day_num, cfg.stat_cabin_boards, cfg.stat_beast_armor, cfg.stat_walkie_packed);
+        glUniform1f(uHud_.haulingOn, cfg.is_hauling ? 1.0f : 0.0f);
+        glBindVertexArray(empty_vao_);
+        glDrawArrays(GL_TRIANGLES, 0, cfg.menu_open ? 138 : 66);
+        draws++;
+        glDisable(GL_BLEND); glEnable(GL_DEPTH_TEST);
+    }
+
+    glDepthFunc(GL_LESS); glDepthMask(GL_TRUE);
+    last_draws_ = draws;
+}
+
+} // namespace taiga
