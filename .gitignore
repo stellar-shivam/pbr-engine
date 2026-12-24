@@ -23,7 +23,6 @@ engine/tools/win_preview/bin/
 engine/tools/win_preview/android_shots/
 engine/tools/win_preview/*.png
 engine/tools/linux_preview/bin/
-engine/tools/linux_preview/shots/
 engine/tools/linux_preview/shots_all/
 *.exe
 *.dll
