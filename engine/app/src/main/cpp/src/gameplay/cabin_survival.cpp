@@ -13,7 +13,7 @@ void CoopSurvivalSystem::init(float spawn_wx, float spawn_wz) {
     next_carcass_slot_ = 0;
 
     // Seed 2 starter trail markers guiding from river bridge & watchtower back to cozy cabin!
-    markers_[0] = {{HeightClipmap::CABIN_X - 2.2f, HeightClipmap::terrain_height(HeightClipmap::CABIN_X - 2.2f, HeightClipmap::CABIN_Z - 4.5f), HeightClipmap::CABIN_Z - 4.5f}, 0.4f, MarkerKind::TrailLantern, 300.0f, true, true};
+    markers_[0] = {{HeightClipmap::CABIN_X - 2.2f * HeightClipmap::LANDMARK_SCALE, HeightClipmap::terrain_height(HeightClipmap::CABIN_X - 2.2f * HeightClipmap::LANDMARK_SCALE, HeightClipmap::CABIN_Z - 4.5f * HeightClipmap::LANDMARK_SCALE), HeightClipmap::CABIN_Z - 4.5f * HeightClipmap::LANDMARK_SCALE}, 0.4f, MarkerKind::TrailLantern, 300.0f, true, true};
     markers_[1] = {{2.0f, HeightClipmap::terrain_height(2.0f, -12.0f), -12.0f}, 0.2f, MarkerKind::ClothScrap, 300.0f, true, false};
     next_marker_slot_ = 2;
 
@@ -24,8 +24,8 @@ void CoopSurvivalSystem::init(float spawn_wx, float spawn_wz) {
         if (i == 0) {
             p.pos = {spawn_wx, HeightClipmap::terrain_height(spawn_wx, spawn_wz), spawn_wz};
         } else {
-            float bx = HeightClipmap::CABIN_X + kBotOff[i - 1][0];
-            float bz = HeightClipmap::CABIN_Z + kBotOff[i - 1][1];
+            float bx = HeightClipmap::CABIN_X + kBotOff[i - 1][0] * HeightClipmap::LANDMARK_SCALE;
+            float bz = HeightClipmap::CABIN_Z + kBotOff[i - 1][1] * HeightClipmap::LANDMARK_SCALE;
             p.pos = {bx, HeightClipmap::terrain_height(bx, bz), bz};
             p.bot_task = (i - 1) & 3;
             p.has_light = (i <= 2);
@@ -46,7 +46,7 @@ Vec3 CoopSurvivalSystem::cabin_window_world(int idx) const {
         { 0.00f,  2.35f}, // 3: North rear window
     };
     int i = std::clamp(idx, 0, 3);
-    return {HeightClipmap::CABIN_X + kOff[i][0], HeightClipmap::CABIN_BASE_Y + 1.45f, HeightClipmap::CABIN_Z + kOff[i][1]};
+    return {HeightClipmap::CABIN_X + kOff[i][0] * HeightClipmap::LANDMARK_SCALE, HeightClipmap::CABIN_BASE_Y + 1.45f * HeightClipmap::LANDMARK_SCALE, HeightClipmap::CABIN_Z + kOff[i][1] * HeightClipmap::LANDMARK_SCALE};
 }
 
 int32_t CoopSurvivalSystem::active_board_count() const {
@@ -150,7 +150,7 @@ void CoopSurvivalSystem::step(float dt_sec, float time_sec, const AtmosphereStat
     }
 
     // 3) Contextual Player Actions: [ACT] inside Cabin (Board Windows / Stove / Tea / Rack / Rugs) OR Outdoors (Place Trail Marker / Fire Trap / Rescue Haul)
-    Vec3 stove_w{HeightClipmap::CABIN_X + 1.65f, HeightClipmap::CABIN_BASE_Y + 0.82f, HeightClipmap::CABIN_Z + 1.15f};
+    Vec3 stove_w{HeightClipmap::CABIN_X + 1.65f * HeightClipmap::LANDMARK_SCALE, HeightClipmap::CABIN_BASE_Y + 0.82f * HeightClipmap::LANDMARK_SCALE, HeightClipmap::CABIN_Z + 1.15f * HeightClipmap::LANDMARK_SCALE};
     float d_stove = std::hypot(lp.pos.x - stove_w.x, lp.pos.z - stove_w.z);
     if (act_pressed) {
         if (lp.in_cabin) {

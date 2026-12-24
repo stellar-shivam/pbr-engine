@@ -31,7 +31,7 @@ void HeroShadowPass::destroy_gl() {
 }
 
 Mat4 HeroShadowPass::begin_pass(Vec3 rel_cam_pos, Vec3 sun_dir) {
-    constexpr float HALF_SPAN = 18.0f;
+    constexpr float HALF_SPAN = 34.0f;
     float texel = (HALF_SPAN * 2.0f) / static_cast<float>(SHADOW_SZ);
     // Project & snap in LIGHT-SPACE basis so shadow texels stay rock-solid while moving!
     Vec3 fwd = normalize3(sun_dir * -1.0f);
@@ -53,7 +53,7 @@ Mat4 HeroShadowPass::begin_pass(Vec3 rel_cam_pos, Vec3 sun_dir) {
     view.m[14] = dot3(fwd, eye);
     view.m[15] = 1.0f;
 
-    Mat4 proj = mat4_ortho(-HALF_SPAN, HALF_SPAN, -HALF_SPAN, HALF_SPAN, 2.0f, 82.0f);
+    Mat4 proj = mat4_ortho(-HALF_SPAN, HALF_SPAN, -HALF_SPAN, HALF_SPAN, 2.0f, 96.0f);
     light_vp_ = mat4_mul(proj, view);
 
     glBindFramebuffer(GL_FRAMEBUFFER, fbo_);

@@ -1,7 +1,9 @@
 #include "lighting/cascaded_3d.hpp"
+#include "core/worker_pool.hpp"
 #include "world/height_clipmap.hpp"
 #include <algorithm>
 #include <cmath>
+#include <thread>
 
 namespace taiga {
 
@@ -50,6 +52,13 @@ void Cascaded3DLightMap::init_gl() {
     bounce_tmp_q1_.assign(16 * 16 * SLICES * 3, 0.0f);
     trans_q1_.assign(16 * 16 * SLICES, 1.0f);
 
+    job_.irr_q0.assign(24 * 24 * SLICES * 3, 0.0f);
+    job_.bounce_q0.assign(24 * 24 * SLICES * 3, 0.0f);
+    job_.trans_q0.assign(24 * 24 * SLICES, 1.0f);
+    job_.irr_q1.assign(16 * 16 * SLICES * 3, 0.0f);
+    job_.bounce_q1.assign(16 * 16 * SLICES * 3, 0.0f);
+    job_.trans_q1.assign(16 * 16 * SLICES, 1.0f);
+
     glGenTextures(1, &tex_array_);
     glBindTexture(GL_TEXTURE_2D_ARRAY, tex_array_);
     // Lossless double-buffered RGBA8 2x4 slice array: eliminates 4x4/2x4 ETC2 block artifacts on snow shadows & AO!
@@ -62,6 +71,11 @@ void Cascaded3DLightMap::init_gl() {
 }
 
 void Cascaded3DLightMap::destroy_gl() {
+    while (worker_running_.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+    }
+    worker_done_.store(false, std::memory_order_relaxed);
+    worker_busy_.store(false, std::memory_order_relaxed);
     if (tex_array_) { glDeleteTextures(1, &tex_array_); tex_array_ = 0; }
     last_sun_ = {0.0f, 0.0f, 0.0f};
     pending_any_ = false;
@@ -70,9 +84,17 @@ void Cascaded3DLightMap::destroy_gl() {
 
 void Cascaded3DLightMap::solve_2bounce_grid(const CascadeSpec& sp0, const CascadeSpec& sp1, bool solve_q0, bool solve_q1,
                                              Vec3 sun_dir, Vec3 sun_col, int32_t biome_row,
-                                             const HeightClipmap& hclip, const CellStreamer& streamer,
-                                             const std::vector<LocalLightInject>& lights) {
-    // Surface-albedo secondary emitters + solid-transmittance-gated 2-bounce irradiance solver (Q0 32x32x4 + Q1 16x16x4)!
+                                             const HeightClipmap* hclip, const HeightClipmap::Snapshot* hsnap,
+                                             const CellStreamer* streamer,
+                                             const std::vector<TreeInstance>* extra_trees,
+                                             const std::vector<RockInstance>* extra_rocks,
+                                             const std::vector<LocalLightInject>& lights,
+                                             std::vector<float>& irr_q0, std::vector<float>& bounce_q0, std::vector<float>& trans_q0,
+                                             std::vector<float>& irr_q1, std::vector<float>& bounce_q1, std::vector<float>& trans_q1) {
+    auto sample_h = [&](float wx, float wz) -> float {
+        return hsnap ? hsnap->sample(wx, wz) : hclip->sample_cached(wx, wz);
+    };
+    // Surface-albedo secondary emitters + solid-transmittance-gated 2-bounce irradiance solver (Q0 24x24x4 + Q1 16x16x4)!
     auto solve_grid = [&](const CascadeSpec& sp, int grid_n, std::vector<float>& irr, std::vector<float>& tmp, std::vector<float>& trans) {
         const float cell_w = sp.span / static_cast<float>(grid_n);
         const float cell_w2 = cell_w * 0.45f;
@@ -85,15 +107,30 @@ void Cascaded3DLightMap::solve_2bounce_grid(const CascadeSpec& sp0, const Cascad
         // Gather local streamer cells covering this cascade once (O(cells), <= ~25 cells)
         std::vector<const TreeInstance*> local_trees;
         std::vector<const RockInstance*> local_rocks;
-        int cminx = static_cast<int>(std::floor(sp.min_x / CellStreamer::CELL_SIZE)) - 1;
-        int cmaxx = static_cast<int>(std::floor((sp.min_x + sp.span) / CellStreamer::CELL_SIZE)) + 1;
-        int cminz = static_cast<int>(std::floor(sp.min_z / CellStreamer::CELL_SIZE)) - 1;
-        int cmaxz = static_cast<int>(std::floor((sp.min_z + sp.span) / CellStreamer::CELL_SIZE)) + 1;
-        for (int cz = cminz; cz <= cmaxz; ++cz) {
-            for (int cx = cminx; cx <= cmaxx; ++cx) {
-                if (const SpatialCell* c = streamer.find_cell(cx, cz)) {
-                    for (const auto& t : c->trees) local_trees.push_back(&t);
-                    for (const auto& r : c->rocks) local_rocks.push_back(&r);
+        if (extra_trees && extra_rocks) {
+            float min_x = sp.min_x - CellStreamer::CELL_SIZE;
+            float max_x = sp.min_x + sp.span + CellStreamer::CELL_SIZE;
+            float min_z = sp.min_z - CellStreamer::CELL_SIZE;
+            float max_z = sp.min_z + sp.span + CellStreamer::CELL_SIZE;
+            local_trees.reserve(extra_trees->size());
+            local_rocks.reserve(extra_rocks->size());
+            for (const auto& t : *extra_trees) {
+                if (t.x >= min_x && t.x <= max_x && t.z >= min_z && t.z <= max_z) local_trees.push_back(&t);
+            }
+            for (const auto& r : *extra_rocks) {
+                if (r.x >= min_x && r.x <= max_x && r.z >= min_z && r.z <= max_z) local_rocks.push_back(&r);
+            }
+        } else if (streamer) {
+            int cminx = static_cast<int>(std::floor(sp.min_x / CellStreamer::CELL_SIZE)) - 1;
+            int cmaxx = static_cast<int>(std::floor((sp.min_x + sp.span) / CellStreamer::CELL_SIZE)) + 1;
+            int cminz = static_cast<int>(std::floor(sp.min_z / CellStreamer::CELL_SIZE)) - 1;
+            int cmaxz = static_cast<int>(std::floor((sp.min_z + sp.span) / CellStreamer::CELL_SIZE)) + 1;
+            for (int cz = cminz; cz <= cmaxz; ++cz) {
+                for (int cx = cminx; cx <= cmaxx; ++cx) {
+                    if (const SpatialCell* c = streamer->find_cell(cx, cz)) {
+                        for (const auto& t : c->trees) local_trees.push_back(&t);
+                        for (const auto& r : c->rocks) local_rocks.push_back(&r);
+                    }
                 }
             }
         }
@@ -103,9 +140,9 @@ void Cascaded3DLightMap::solve_2bounce_grid(const CascadeSpec& sp0, const Cascad
             float wz = sp.min_z + (static_cast<float>(z) + 0.5f) * cell_w;
             for (int x = 0; x < grid_n; ++x) {
                 float wx = sp.min_x + (static_cast<float>(x) + 0.5f) * cell_w;
-                float gh = hclip.sample_cached(wx, wz);
-                float gx = hclip.sample_cached(wx + 1.0f, wz) - gh;
-                float gz = hclip.sample_cached(wx, wz + 1.0f) - gh;
+                float gh = sample_h(wx, wz);
+                float gx = sample_h(wx + 1.0f, wz) - gh;
+                float gz = sample_h(wx, wz + 1.0f) - gh;
                 float inv_n = 1.0f / std::sqrt(gx * gx + 1.0f + gz * gz);
                 float ny = inv_n;
                 float ndotl = std::max(0.05f, (-gx * sun_dir.x + sun_dir.y - gz * sun_dir.z) * inv_n);
@@ -123,7 +160,7 @@ void Cascaded3DLightMap::solve_2bounce_grid(const CascadeSpec& sp0, const Cascad
                 if (in_river) { alb_r = 0.08f; alb_g = 0.18f; alb_b = 0.22f; }
 
                 bool on_tower = ((wx - HeightClipmap::TOWER_X) * (wx - HeightClipmap::TOWER_X) +
-                                 (wz - HeightClipmap::TOWER_Z) * (wz - HeightClipmap::TOWER_Z)) < (3.4f * 3.4f);
+                                 (wz - HeightClipmap::TOWER_Z) * (wz - HeightClipmap::TOWER_Z)) < (3.4f * 3.4f * HeightClipmap::LANDMARK_SCALE * HeightClipmap::LANDMARK_SCALE);
                 bool on_bridge = (std::abs(wx - HeightClipmap::BRIDGE_X) < 3.4f && std::abs(wz - bz_c) < 11.2f);
                 if (on_tower || on_bridge) { alb_r = 0.46f; alb_g = 0.33f; alb_b = 0.21f; }
 
@@ -153,7 +190,7 @@ void Cascaded3DLightMap::solve_2bounce_grid(const CascadeSpec& sp0, const Cascad
                         float r2 = l.radius * l.radius;
                         if (d2 < r2) {
                             // Midpoint ridge check prevents firelight popping cleanly through steep terrain knolls
-                            float mid_gh = hclip.sample_cached(0.5f * (wx + l.wx), 0.5f * (wz + l.wz));
+                            float mid_gh = sample_h(0.5f * (wx + l.wx), 0.5f * (wz + l.wz));
                             float ray_mid_y = 0.5f * (vy + l.wy);
                             float hill_vis = (d2 > 9.0f && mid_gh > ray_mid_y + 0.55f) ? 0.18f : 1.0f;
                             float att = 1.0f - d2 / r2;
@@ -194,7 +231,7 @@ void Cascaded3DLightMap::solve_2bounce_grid(const CascadeSpec& sp0, const Cascad
                     float wx = sp.min_x + (static_cast<float>(x) + 0.5f) * cell_w;
                     float d2 = (wx - tr.x) * (wx - tr.x) + (wz - tr.z) * (wz - tr.z);
                     if (d2 > cr2) continue;
-                    float gh = hclip.sample_cached(wx, wz);
+                    float gh = sample_h(wx, wz);
                     float fall = 1.0f - std::sqrt(d2) / cr;
                     for (int s = 0; s < SLICES; ++s) {
                         float vy = gh + kSliceH[s];
@@ -264,19 +301,24 @@ void Cascaded3DLightMap::solve_2bounce_grid(const CascadeSpec& sp0, const Cascad
         irr.swap(tmp);
     };
 
-    if (solve_q0) solve_grid(sp0, 24, irr_rgb_, bounce_tmp_, trans_q0_);
-    if (solve_q1) solve_grid(sp1, 16, irr_rgb_q1_, bounce_tmp_q1_, trans_q1_);
+    if (solve_q0) solve_grid(sp0, 24, irr_q0, bounce_q0, trans_q0);
+    if (solve_q1) solve_grid(sp1, 16, irr_q1, bounce_q1, trans_q1);
 }
 
 void Cascaded3DLightMap::evaluate_block(int cascade_k, const CascadeSpec& sp, int x0, int x1, int z0, int z1,
-                                        Vec3 sun_dir, Vec3 sun_col, const HeightClipmap& hclip,
+                                        Vec3 sun_dir, Vec3 sun_col, const HeightClipmap* hclip,
+                                        const HeightClipmap::Snapshot* hsnap,
                                         const std::vector<LocalLightInject>& lights,
                                         const std::vector<TreeInstance>& near_trees,
                                         const std::vector<RockInstance>& near_rocks,
                                         const std::vector<CampInstance>& near_camps,
+                                        const float* irr_q0_ptr, const float* irr_q1_ptr,
                                         uint8_t* dst_buf, int dst_stride, int dst_ox, int dst_oz) {
     const int bw = x1 - x0, bh = z1 - z0;
     if (bw <= 0 || bh <= 0) return;
+    auto sample_h = [&](float wx, float wz) -> float {
+        return hsnap ? hsnap->sample(wx, wz) : hclip->sample_cached(wx, wz);
+    };
 
     const float m_per_px = sp.span / static_cast<float>(Q_SZ);
     const float inv_m = 1.0f / m_per_px;
@@ -293,9 +335,9 @@ void Cascaded3DLightMap::evaluate_block(int cascade_k, const CascadeSpec& sp, in
         for (int dx = 0; dx < bw; ++dx) {
             float wx = sp.min_x + (static_cast<float>(x0 + dx) + 0.5f) * m_per_px;
             size_t ci = static_cast<size_t>(dz) * bw + dx;
-            col_h[ci]  = hclip.sample_cached(wx, wz);
-            col_h1[ci] = hclip.sample_cached(wx + sun_dir.x * 3.2f, wz + sun_dir.z * 3.2f);
-            col_h2[ci] = hclip.sample_cached(wx + sun_dir.x * 8.5f, wz + sun_dir.z * 8.5f);
+            col_h[ci]  = sample_h(wx, wz);
+            col_h1[ci] = sample_h(wx + sun_dir.x * 3.2f, wz + sun_dir.z * 3.2f);
+            col_h2[ci] = sample_h(wx + sun_dir.x * 8.5f, wz + sun_dir.z * 8.5f);
         }
     }
 
@@ -473,14 +515,56 @@ void Cascaded3DLightMap::evaluate_block(int cascade_k, const CascadeSpec& sp, in
         }
     }
 
+    // Ground contacts in the existing visibility channel. Bound the work to the
+    // updated rectangle, and skip distant levels where a texel exceeds the falloff.
+    if (m_per_px <= 1.0f) {
+        auto contact = [&](float cx, float cz, float hx, float hz, float fade,
+                           float strength, float ca = 1.0f, float sa = 0.0f) {
+            float rx = hx * std::abs(ca) + hz * std::abs(sa) + fade;
+            float rz = hx * std::abs(sa) + hz * std::abs(ca) + fade;
+            if (cx + rx < blk_min_x || cx - rx > blk_max_x ||
+                cz + rz < blk_min_z || cz - rz > blk_max_z) return;
+            int left = std::max(x0, static_cast<int>(std::floor((cx - rx - sp.min_x) * inv_m)));
+            int right = std::min(x1, static_cast<int>(std::ceil((cx + rx - sp.min_x) * inv_m)));
+            int front = std::max(z0, static_cast<int>(std::floor((cz - rz - sp.min_z) * inv_m)));
+            int back = std::min(z1, static_cast<int>(std::ceil((cz + rz - sp.min_z) * inv_m)));
+            float invFade2 = 1.0f / (fade * fade);
+            for (int z = front; z < back; ++z) {
+                float dz = sp.min_z + (z + 0.5f) * m_per_px - cz;
+                for (int x = left; x < right; ++x) {
+                    float dx = sp.min_x + (x + 0.5f) * m_per_px - cx;
+                    float u = std::max(0.0f, std::abs(dx * ca + dz * sa) - hx);
+                    float v = std::max(0.0f, std::abs(dz * ca - dx * sa) - hz);
+                    float w = std::max(0.0f, 1.0f - (u * u + v * v) * invFade2);
+                    size_t ci = static_cast<size_t>(z - z0) * bw + (x - x0);
+                    float occlusion = strength * w * w;
+                    ao_buf[ci] *= 1.0f - occlusion;
+                    ao_buf[ci + static_cast<size_t>(bw) * bh] *= 1.0f - 0.46f * occlusion;
+                }
+            }
+        };
+        constexpr float cx = HeightClipmap::CABIN_X, cz = HeightClipmap::CABIN_Z;
+        constexpr float scale = HeightClipmap::LANDMARK_SCALE;
+        contact(cx, cz, 3.03f * scale, 2.53f * scale, 1.05f * scale, 0.40f);
+        contact(cx, cz - 3.00f * scale, 2.92f * scale, 0.50f * scale, 0.68f * scale, 0.26f);
+        contact(cx - 0.10f * scale, cz - 3.80f * scale, 0.90f * scale, 0.32f * scale, 0.52f * scale, 0.41f);
+        const float yaw = HeightClipmap::bridge_yaw();
+        const float ca = std::cos(yaw), sa = std::sin(yaw);
+        for (float end : {-9.25f, 9.25f}) {
+            contact(HeightClipmap::BRIDGE_X - sa * end, HeightClipmap::bridge_center_z() + ca * end,
+                    1.42f, 0.45f, 0.82f, 0.58f, ca, sa);
+        }
+    }
+
     // Pass B3: Taiga Fire Lookout Watchtower Roof Occlusion & Long Diagonal Shadow
     {
         constexpr float tx = HeightClipmap::TOWER_X, tz = HeightClipmap::TOWER_Z, tby = HeightClipmap::TOWER_BASE_Y;
-        constexpr float tower_h = 17.4f, occ_r = 4.2f;
-        float bx0 = std::min(tx - occ_r, tx + std::min(0.0f, sh_x * tower_h) - 3.2f);
-        float bx1 = std::max(tx + occ_r, tx + std::max(0.0f, sh_x * tower_h) + 3.2f);
-        float bz0 = std::min(tz - occ_r, tz + std::min(0.0f, sh_z * tower_h) - 3.2f);
-        float bz1 = std::max(tz + occ_r, tz + std::max(0.0f, sh_z * tower_h) + 3.2f);
+        constexpr float tower_h = 17.4f * HeightClipmap::LANDMARK_SCALE, occ_r = 4.2f * HeightClipmap::LANDMARK_SCALE;
+        constexpr float radius = 2.8f * HeightClipmap::LANDMARK_SCALE;
+        float bx0 = std::min(tx - occ_r, tx + std::min(0.0f, sh_x * tower_h) - radius);
+        float bx1 = std::max(tx + occ_r, tx + std::max(0.0f, sh_x * tower_h) + radius);
+        float bz0 = std::min(tz - occ_r, tz + std::min(0.0f, sh_z * tower_h) - radius);
+        float bz1 = std::max(tz + occ_r, tz + std::max(0.0f, sh_z * tower_h) + radius);
         if (bx1 >= blk_min_x && bx0 <= blk_max_x && bz1 >= blk_min_z && bz0 <= blk_max_z) {
             int lx0 = std::max(x0, static_cast<int>(std::floor((bx0 - sp.min_x) * inv_m)));
             int lx1 = std::min(x1 - 1, static_cast<int>(std::floor((bx1 - sp.min_x) * inv_m)));
@@ -504,8 +588,8 @@ void Cascaded3DLightMap::evaluate_block(int cascade_k, const CascadeSpec& sp, in
                         float seg_h = std::max(0.1f, tby + tower_h - texel_y);
                         float tip_x = tx + sh_x * seg_h, tip_z = tz + sh_z * seg_h;
                         float sd2 = dist_point_seg_sq(wx, wz, tx, tz, tip_x, tip_z);
-                        if (sd2 < 2.8f * 2.8f) {
-                            sun_buf[vi] *= (1.0f - 0.58f * (1.0f - sd2 / (2.8f * 2.8f)));
+                        if (sd2 < radius * radius) {
+                            sun_buf[vi] *= (1.0f - 0.58f * (1.0f - sd2 / (radius * radius)));
                         }
                     }
                 }
@@ -514,7 +598,7 @@ void Cascaded3DLightMap::evaluate_block(int cascade_k, const CascadeSpec& sp, in
     }
 
     // Pass C: Pack GI + Canopy AO into vol_bytes_
-    auto sample_irr_bilinear = [&](const std::vector<float>& grid, int N, int s, float fu, float fv, float& or_, float& og, float& ob) {
+    auto sample_irr_bilinear = [&](const float* grid, int N, int s, float fu, float fv, float& or_, float& og, float& ob) {
         float x = clampf(fu, 0.0f, static_cast<float>(N - 1) - 0.001f);
         float z = clampf(fv, 0.0f, static_cast<float>(N - 1) - 0.001f);
         int x0b = static_cast<int>(x), z0b = static_cast<int>(z);
@@ -547,11 +631,11 @@ void Cascaded3DLightMap::evaluate_block(int cascade_k, const CascadeSpec& sp, in
                 float sun_vis = clampf(sun_buf[vi], 0.0f, 1.0f);
 
                 float ir = 0.0f, ig = 0.0f, ib = 0.0f;
-                if (cascade_k == 0) {
-                    sample_irr_bilinear(irr_rgb_, 24, s, (static_cast<float>(lx) + 0.5f) * 0.1875f - 0.5f,
+                if (cascade_k == 0 && irr_q0_ptr) {
+                    sample_irr_bilinear(irr_q0_ptr, 24, s, (static_cast<float>(lx) + 0.5f) * 0.1875f - 0.5f,
                                         (static_cast<float>(lz) + 0.5f) * 0.1875f - 0.5f, ir, ig, ib);
-                } else if (cascade_k == 1) {
-                    sample_irr_bilinear(irr_rgb_q1_, 16, s, (static_cast<float>(lx) + 0.5f) * 0.125f - 0.5f,
+                } else if (cascade_k == 1 && irr_q1_ptr) {
+                    sample_irr_bilinear(irr_q1_ptr, 16, s, (static_cast<float>(lx) + 0.5f) * 0.125f - 0.5f,
                                         (static_cast<float>(lz) + 0.5f) * 0.125f - 0.5f, ir, ig, ib);
                 } else {
                     float wx = sp.min_x + (static_cast<float>(lx) + 0.5f) * m_per_px;
@@ -586,11 +670,7 @@ void Cascaded3DLightMap::evaluate_block(int cascade_k, const CascadeSpec& sp, in
 void Cascaded3DLightMap::update(Vec3 cam_world_pos, Vec2 cam_fwd_xz, Vec3 sun_dir, Vec3 sun_col,
                                  const HeightClipmap& hclip, const CellStreamer& streamer,
                                  const std::vector<LocalLightInject>& local_lights, bool force_all,
-                                 int32_t biome_row, float dt_sec) {
-    // Track sun ticks (0.010) cleanly; GPU double-buffer handles smooth 60 FPS blending across updates!
-    bool sun_changed = std::abs(sun_dir.x - last_sun_.x) + std::abs(sun_dir.y - last_sun_.y) + std::abs(sun_dir.z - last_sun_.z) > 0.010f;
-    if (sun_changed) last_sun_ = sun_dir;
-
+                                 int32_t biome_row, float dt_sec, WorkerPool* workers) {
     static constexpr float kBlendDur[4] = {0.22f, 0.45f, 0.65f, 0.85f};
     for (int k = 0; k < 4; ++k) {
         if (blend_t_[k] < 1.0f) {
@@ -598,12 +678,46 @@ void Cascaded3DLightMap::update(Vec3 cam_world_pos, Vec2 cam_fwd_xz, Vec3 sun_di
         }
     }
 
-    auto gather_occluders = [&](const CascadeSpec& sp) {
-        struct GatherSet {
-            std::vector<TreeInstance> trees;
-            std::vector<RockInstance> rocks;
-            std::vector<CampInstance> camps;
-        } out;
+    // Drain completed async worker job and upload finished cascades on main GL thread
+    if (worker_done_.load(std::memory_order_acquire)) {
+        if (job_.solve_q0) irr_rgb_ = job_.irr_q0;
+        if (job_.solve_q1) irr_rgb_q1_ = job_.irr_q1;
+        glBindTexture(GL_TEXTURE_2D_ARRAY, tex_array_);
+        for (int k = 0; k < 4; ++k) {
+            if ((job_.cascade_mask & (1u << k)) == 0) continue;
+            int next_slot = 1 - cur_slot_[k];
+            int ox = job_.specs[k].qx * Q_SZ, oz = job_.specs[k].qz * Q_SZ;
+            if (k == 0) {
+                for (int s = 0; s < SLICES; ++s) {
+                    for (int y = 0; y < Q_SZ; ++y) {
+                        const uint8_t* src_row = &stage_bytes_[0][((s * Q_SZ + y) * Q_SZ) * 4];
+                        uint8_t* dst_row = &vol_bytes_[((s * CLIP_SZ + oz + y) * CLIP_SZ + ox) * 4];
+                        std::copy_n(src_row, Q_SZ * 4, dst_row);
+                    }
+                }
+            }
+            for (int s = 0; s < SLICES; ++s) {
+                const uint8_t* src_ptr = &stage_bytes_[k][static_cast<size_t>(s) * Q_SZ * Q_SZ * 4u];
+                glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, ox, oz, next_slot * SLICES + s, Q_SZ, Q_SZ, 1,
+                                GL_RGBA, GL_UNSIGNED_BYTE, src_ptr);
+            }
+            slot_specs_[k][next_slot] = job_.specs[k];
+            specs_[k] = job_.specs[k];
+            cur_slot_[k] = next_slot;
+            blend_t_[k] = 0.0f;
+        }
+        glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+        worker_done_.store(false, std::memory_order_relaxed);
+        worker_busy_.store(false, std::memory_order_release);
+    }
+
+    auto gather_occluders_into = [&](const CascadeSpec& sp,
+                                     std::vector<TreeInstance>& out_trees,
+                                     std::vector<RockInstance>& out_rocks,
+                                     std::vector<CampInstance>& out_camps) {
+        out_trees.clear();
+        out_rocks.clear();
+        out_camps.clear();
         float sun_reach = (sp.span < 130.0f) ? 44.0f : 32.0f;
         float sun_ext_x = std::max(0.0f, sun_dir.x) * sun_reach;
         float sun_neg_x = std::min(0.0f, sun_dir.x) * sun_reach;
@@ -616,16 +730,21 @@ void Cascaded3DLightMap::update(Vec3 cam_world_pos, Vec2 cam_fwd_xz, Vec3 sun_di
         for (int cz = cminz; cz <= cmaxz; ++cz) {
             for (int cx = cminx; cx <= cmaxx; ++cx) {
                 if (const SpatialCell* c = streamer.find_cell(cx, cz)) {
-                    out.trees.insert(out.trees.end(), c->trees.begin(), c->trees.end());
-                    out.rocks.insert(out.rocks.end(), c->rocks.begin(), c->rocks.end());
-                    out.camps.insert(out.camps.end(), c->camps.begin(), c->camps.end());
+                    out_trees.insert(out_trees.end(), c->trees.begin(), c->trees.end());
+                    out_rocks.insert(out_rocks.end(), c->rocks.begin(), c->rocks.end());
+                    out_camps.insert(out_camps.end(), c->camps.begin(), c->camps.end());
                 }
             }
         }
-        return out;
     };
 
     if (force_all) {
+        while (worker_running_.load(std::memory_order_acquire)) {
+            std::this_thread::yield();
+        }
+        worker_done_.store(false, std::memory_order_relaxed);
+        worker_busy_.store(false, std::memory_order_relaxed);
+        last_sun_ = sun_dir;
         for (int k = 0; k < 4; ++k) {
             float m_per_px = pending_specs_[k].span / static_cast<float>(Q_SZ);
             float fx = cam_world_pos.x + cam_fwd_xz.x * pending_specs_[k].fwd;
@@ -640,11 +759,16 @@ void Cascaded3DLightMap::update(Vec3 cam_world_pos, Vec2 cam_fwd_xz, Vec3 sun_di
             blend_t_[k] = 1.0f;
             row_cursor_[k] = Q_SZ;
         }
-        solve_2bounce_grid(specs_[0], specs_[1], true, true, sun_dir, sun_col, biome_row, hclip, streamer, local_lights);
+        solve_2bounce_grid(specs_[0], specs_[1], true, true, sun_dir, sun_col, biome_row,
+                           &hclip, nullptr, &streamer, nullptr, nullptr, local_lights,
+                           irr_rgb_, bounce_tmp_, trans_q0_, irr_rgb_q1_, bounce_tmp_q1_, trans_q1_);
+        std::vector<TreeInstance> occ_t;
+        std::vector<RockInstance> occ_r;
+        std::vector<CampInstance> occ_c;
         for (int k = 0; k < 4; ++k) {
-            auto occ = gather_occluders(specs_[k]);
-            evaluate_block(k, specs_[k], 0, Q_SZ, 0, Q_SZ, sun_dir, sun_col, hclip, local_lights,
-                           occ.trees, occ.rocks, occ.camps,
+            gather_occluders_into(specs_[k], occ_t, occ_r, occ_c);
+            evaluate_block(k, specs_[k], 0, Q_SZ, 0, Q_SZ, sun_dir, sun_col, &hclip, nullptr, local_lights,
+                           occ_t, occ_r, occ_c, irr_rgb_.data(), irr_rgb_q1_.data(),
                            vol_bytes_.data(), CLIP_SZ, specs_[k].qx * Q_SZ, specs_[k].qz * Q_SZ);
         }
         pending_any_ = false;
@@ -658,7 +782,94 @@ void Cascaded3DLightMap::update(Vec3 cam_world_pos, Vec2 cam_fwd_xz, Vec3 sun_di
         return;
     }
 
-    // Queue updates ONLY per-cascade when IDLE and GPU blend finished; stagger Q0 & Q1 bounce solves across frames!
+    // Track sun ticks (0.025) cleanly; GPU double-buffer handles smooth blending across updates!
+    bool sun_changed = std::abs(sun_dir.x - last_sun_.x) + std::abs(sun_dir.y - last_sun_.y) + std::abs(sun_dir.z - last_sun_.z) > 0.025f;
+
+    // Async WorkerPool path: zero main-thread stalls for 2-bounce GI & cascade ray-marching
+    if (workers) {
+        if (worker_busy_.load(std::memory_order_acquire)) return;
+
+        uint8_t dirty_mask = 0;
+        for (int k = 0; k < 4; ++k) {
+            if (blend_t_[k] < 0.999f) continue;
+            float m_per_px = specs_[k].span / static_cast<float>(Q_SZ);
+            float fx = cam_world_pos.x + cam_fwd_xz.x * specs_[k].fwd;
+            float fz = cam_world_pos.z + cam_fwd_xz.y * specs_[k].fwd;
+            float cur_cx = specs_[k].min_x + specs_[k].span * 0.5f;
+            float cur_cz = specs_[k].min_z + specs_[k].span * 0.5f;
+            float deadband = std::max(1.5f, specs_[k].span * 0.055f);
+            if (sun_changed || std::abs(fx - cur_cx) >= deadband || std::abs(fz - cur_cz) >= deadband) {
+                job_.specs[k] = specs_[k];
+                job_.specs[k].min_x = (std::floor(fx / m_per_px) - (Q_SZ >> 1)) * m_per_px;
+                job_.specs[k].min_z = (std::floor(fz / m_per_px) - (Q_SZ >> 1)) * m_per_px;
+                job_.specs[k].inv_span = 1.0f / job_.specs[k].span;
+                dirty_mask |= static_cast<uint8_t>(1u << k);
+            } else {
+                job_.specs[k] = specs_[k];
+            }
+        }
+        if (dirty_mask == 0) return;
+
+        if (sun_changed) last_sun_ = sun_dir;
+        job_.cascade_mask = dirty_mask;
+        job_.solve_q0 = (dirty_mask & 1u) != 0;
+        job_.solve_q1 = (dirty_mask & 2u) != 0;
+        job_.sun_dir = sun_dir;
+        job_.sun_col = sun_col;
+        job_.biome_row = biome_row;
+        job_.lights = local_lights;
+        hclip.take_snapshot(job_.hsnap);
+        for (int k = 0; k < 4; ++k) {
+            if (dirty_mask & (1u << k)) {
+                gather_occluders_into(job_.specs[k], job_.trees[k], job_.rocks[k], job_.camps[k]);
+            }
+        }
+        job_.grid_trees.clear();
+        job_.grid_rocks.clear();
+        if (job_.solve_q0 || job_.solve_q1) {
+            const CascadeSpec& gsp = job_.solve_q1 ? job_.specs[1] : job_.specs[0];
+            int cminx = static_cast<int>(std::floor(gsp.min_x / CellStreamer::CELL_SIZE)) - 1;
+            int cmaxx = static_cast<int>(std::floor((gsp.min_x + gsp.span) / CellStreamer::CELL_SIZE)) + 1;
+            int cminz = static_cast<int>(std::floor(gsp.min_z / CellStreamer::CELL_SIZE)) - 1;
+            int cmaxz = static_cast<int>(std::floor((gsp.min_z + gsp.span) / CellStreamer::CELL_SIZE)) + 1;
+            for (int cz = cminz; cz <= cmaxz; ++cz) {
+                for (int cx = cminx; cx <= cmaxx; ++cx) {
+                    if (const SpatialCell* c = streamer.find_cell(cx, cz)) {
+                        job_.grid_trees.insert(job_.grid_trees.end(), c->trees.begin(), c->trees.end());
+                        job_.grid_rocks.insert(job_.grid_rocks.end(), c->rocks.begin(), c->rocks.end());
+                    }
+                }
+            }
+        }
+        worker_done_.store(false, std::memory_order_relaxed);
+        worker_running_.store(true, std::memory_order_release);
+        worker_busy_.store(true, std::memory_order_release);
+        workers->enqueue([this]() {
+            if (job_.solve_q0 || job_.solve_q1) {
+                solve_2bounce_grid(job_.specs[0], job_.specs[1], job_.solve_q0, job_.solve_q1,
+                                   job_.sun_dir, job_.sun_col, job_.biome_row,
+                                   nullptr, &job_.hsnap, nullptr, &job_.grid_trees, &job_.grid_rocks,
+                                   job_.lights,
+                                   job_.irr_q0, job_.bounce_q0, job_.trans_q0,
+                                   job_.irr_q1, job_.bounce_q1, job_.trans_q1);
+            }
+            for (int k = 0; k < 4; ++k) {
+                if ((job_.cascade_mask & (1u << k)) == 0) continue;
+                evaluate_block(k, job_.specs[k], 0, Q_SZ, 0, Q_SZ, job_.sun_dir, job_.sun_col,
+                               nullptr, &job_.hsnap, job_.lights,
+                               job_.trees[k], job_.rocks[k], job_.camps[k],
+                               job_.irr_q0.data(), job_.irr_q1.data(),
+                               stage_bytes_[k].data(), Q_SZ, 0, 0);
+            }
+            worker_done_.store(true, std::memory_order_release);
+            worker_running_.store(false, std::memory_order_release);
+        });
+        return;
+    }
+
+    if (sun_changed) last_sun_ = sun_dir;
+
+    // Synchronous fallback when no WorkerPool is supplied
     bool dirty_q0 = false, dirty_q1 = false;
     for (int k = 0; k < 4; ++k) {
         if (row_cursor_[k] < Q_SZ || blend_t_[k] < 0.999f) continue;
@@ -680,7 +891,6 @@ void Cascaded3DLightMap::update(Vec3 cam_world_pos, Vec2 cam_fwd_xz, Vec3 sun_di
         }
     }
     if (dirty_q0 && dirty_q1) {
-        // Stagger Q1 bounce grid solve to the next frame so peak CPU stays <2ms
         row_cursor_[1] = -1;
         dirty_q1 = false;
     } else if (!dirty_q0 && row_cursor_[1] < 0) {
@@ -690,11 +900,12 @@ void Cascaded3DLightMap::update(Vec3 cam_world_pos, Vec2 cam_fwd_xz, Vec3 sun_di
     if (dirty_q0 || dirty_q1) {
         solve_2bounce_grid(dirty_q0 ? pending_specs_[0] : specs_[0],
                            dirty_q1 ? pending_specs_[1] : specs_[1],
-                           dirty_q0, dirty_q1, sun_dir, sun_col, biome_row, hclip, streamer, local_lights);
+                           dirty_q0, dirty_q1, sun_dir, sun_col, biome_row,
+                           &hclip, nullptr, &streamer, nullptr, nullptr, local_lights,
+                           irr_rgb_, bounce_tmp_, trans_q0_, irr_rgb_q1_, bounce_tmp_q1_, trans_q1_);
     }
 
     if (pending_any_) {
-        // Amortize strictly ONE cascade x 16 rows per frame so CPU frame time never spikes above 60Hz budget
         int picked_k = -1;
         if (row_cursor_[0] >= 0 && row_cursor_[0] < Q_SZ && ((clip_slice_ & 1) == 0)) {
             picked_k = 0;
@@ -710,9 +921,12 @@ void Cascaded3DLightMap::update(Vec3 cam_world_pos, Vec2 cam_fwd_xz, Vec3 sun_di
             int k = picked_k;
             int r0 = row_cursor_[k];
             int r1 = std::min(Q_SZ, r0 + 16);
-            auto occ = gather_occluders(pending_specs_[k]);
-            evaluate_block(k, pending_specs_[k], 0, Q_SZ, r0, r1, sun_dir, sun_col, hclip, local_lights,
-                           occ.trees, occ.rocks, occ.camps,
+            std::vector<TreeInstance> occ_t;
+            std::vector<RockInstance> occ_r;
+            std::vector<CampInstance> occ_c;
+            gather_occluders_into(pending_specs_[k], occ_t, occ_r, occ_c);
+            evaluate_block(k, pending_specs_[k], 0, Q_SZ, r0, r1, sun_dir, sun_col, &hclip, nullptr, local_lights,
+                           occ_t, occ_r, occ_c, irr_rgb_.data(), irr_rgb_q1_.data(),
                            stage_bytes_[k].data(), Q_SZ, 0, 0);
             row_cursor_[k] = r1;
             if (row_cursor_[k] >= Q_SZ) {
@@ -771,7 +985,8 @@ void Cascaded3DLightMap::dirty_stamp_world(float wx, float wz, float reach_m, Ve
         }
     }
     std::vector<LocalLightInject> empty_l;
-    evaluate_block(0, sp, x0, x1, z0, z1, sun_dir, sun_col, hclip, empty_l, near_t, near_r, near_c,
+    evaluate_block(0, sp, x0, x1, z0, z1, sun_dir, sun_col, &hclip, nullptr, empty_l, near_t, near_r, near_c,
+                   irr_rgb_.data(), irr_rgb_q1_.data(),
                    vol_bytes_.data(), CLIP_SZ, sp.qx * Q_SZ, sp.qz * Q_SZ);
     glBindTexture(GL_TEXTURE_2D_ARRAY, tex_array_);
     int ox = sp.qx * Q_SZ + x0, oz = sp.qz * Q_SZ + z0;

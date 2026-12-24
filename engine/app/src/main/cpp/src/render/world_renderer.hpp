@@ -25,6 +25,7 @@ struct EngineSettings {
     bool sun_rays_on = true;
     bool refl_on = true;
     bool show_stats = false;
+    bool hide_hud = false;
     bool auto_day_cycle = true;
     int32_t lod_level = 0;     // 0=Std (1.0x), 1=High (1.55x), 2=Ultra (2.25x)
     int32_t blur_level = 2;    // 0=Off (0.0), 1=Low (0.45), 2=Med (0.85), 3=High (1.35)
@@ -81,7 +82,7 @@ public:
                       const WildlifeVatSystem* wildlife = nullptr, const CoopSurvivalSystem* coop = nullptr);
 
     uint32_t last_draws() const { return last_draws_; }
-    void reset_temporal() { has_prev_cam_ = false; }
+    void reset_temporal() { has_prev_cam_ = false; has_refl_cache_ = false; }
 
 private:
     GLuint prog_world_ = 0;
@@ -113,6 +114,11 @@ private:
     float prev_yaw_ = 0.0f, prev_pitch_ = 0.0f;
     double prev_ox_ = 0.0, prev_oz_ = 0.0;
     double prev_wx_ = 0.0, prev_wy_ = 0.0, prev_wz_ = 0.0;
+    bool has_refl_cache_ = false;
+    Mat4 refl_cached_vp_ = Mat4::identity();
+    float refl_cached_y_ = -9999.0f;
+    Vec3 refl_cached_pos_{};
+    float refl_cached_yaw_ = 0.0f, refl_cached_pitch_ = 0.0f;
 
     struct WorldLocs {
         GLint viewProj = -1, lightVP = -1, camPos = -1, originXZ = -1, terrainSnap = -1;
@@ -127,7 +133,7 @@ private:
     struct CutoutLocs {
         GLint viewProj = -1, camPos = -1, originXZ = -1, sunDir = -1, sunCol = -1;
         GLint shSky = -1, skyTopCol = -1, horizonCol = -1, passMode = -1, time = -1;
-        GLint windMul = -1, biomeRow = -1, exposure = -1, casc0 = -1, cascSlot0 = -1, lodScale = -1;
+        GLint windMul = -1, biomeRow = -1, exposure = -1, casc0 = -1, cascSlot0 = -1, lodScale = -1, fogRange = -1;
     } uC_;
 
     struct DepthLocs {

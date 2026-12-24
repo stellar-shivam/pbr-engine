@@ -61,8 +61,10 @@ void GameSimulation::shutdown() {
 }
 
 void GameSimulation::step_and_render(float dt_sec, const PlayerInput& input, GlContext& /*gl*/, HwcDisplayGovernor& hwc) {
-    time_sec_ += dt_sec;
-    cells_.tick_falling_trees(dt_sec);
+    if (input.toggle_pause) time_paused_ = !time_paused_;
+    const float sim_dt = time_paused_ ? 0.0f : dt_sec;
+    time_sec_ += sim_dt;
+    cells_.tick_falling_trees(sim_dt);
 
     if (input.toggle_walk) {
         walk_grounded_ = !walk_grounded_;
@@ -94,7 +96,7 @@ void GameSimulation::step_and_render(float dt_sec, const PlayerInput& input, GlC
         else if (settings_.time_preset == 2) { sun_elev_deg_ = 7.5f; sun_az_rad_ = 0.88f; }
         else if (settings_.time_preset == 3) { sun_elev_deg_ = -6.0f; sun_az_rad_ = 1.40f; }
     }
-    if (auto_day_cycle_) {
+    if (auto_day_cycle_ && !time_paused_) {
         day_time_sec_ += dt_sec;
         float ph = day_time_sec_ * (6.2831853f / 150.0f);
         sun_elev_deg_ = 13.0f + 22.0f * std::sin(ph - 0.206f);
@@ -102,14 +104,14 @@ void GameSimulation::step_and_render(float dt_sec, const PlayerInput& input, GlC
     }
 
     target_yaw_ += input.look_dx * 0.004f;
-    target_pitch_ = clampf(target_pitch_ - input.look_dy * 0.004f, -1.05f, 0.95f);
+    target_pitch_ = clampf(target_pitch_ - input.look_dy * 0.004f, -1.55f, 1.55f);
     float rot_smooth = 1.0f - std::exp(-24.0f * dt_sec);
     yaw_ += (target_yaw_ - yaw_) * rot_smooth;
     pitch_ += (target_pitch_ - pitch_) * rot_smooth;
 
     float fx = std::sin(yaw_), fz = -std::cos(yaw_);
     float rx = std::cos(yaw_), rz = std::sin(yaw_);
-    float spd = (walk_grounded_ ? 9.0f * coop_.haul_speed_multiplier() : 18.0f) * dt_sec;
+    float spd = (walk_grounded_ ? 4.5f * coop_.haul_speed_multiplier() : 18.0f) * dt_sec;
     float cp = std::cos(pitch_), sp = std::sin(pitch_);
     double nx = origin_.world_x + ((walk_grounded_ ? fx : fx * cp) * input.move_forward + rx * input.move_right) * spd;
     double nz = origin_.world_z + ((walk_grounded_ ? fz : fz * cp) * input.move_forward + rz * input.move_right) * spd;
@@ -306,7 +308,7 @@ void GameSimulation::step_and_render(float dt_sec, const PlayerInput& input, GlC
         origin_.world_y = clampf(static_cast<float>(ny), floor_y + 1.15f, 115.0f);
     }
     for (auto it = footprints_.begin(); it != footprints_.end();) {
-        it->age_sec += dt_sec * ((std::abs(it->side) > 1.5f) ? 1.0f : weather_sky_.state().footprint_decay_mul);
+        it->age_sec += sim_dt * ((std::abs(it->side) > 1.5f) ? 1.0f : weather_sky_.state().footprint_decay_mul);
         float max_age = (std::abs(it->side) > 1.5f) ? 140.0f : 95.0f;
         if (it->age_sec > max_age) it = footprints_.erase(it);
         else ++it;
@@ -316,7 +318,7 @@ void GameSimulation::step_and_render(float dt_sec, const PlayerInput& input, GlC
     // Update Async Cell Streamer, Scrolling HeightClipmap, Weather & Director AI + Rig IK
     cells_.tick_async(static_cast<float>(origin_.world_x), static_cast<float>(origin_.world_z), workers_);
     height_clip_.update(static_cast<float>(origin_.world_x), static_cast<float>(origin_.world_z));
-    weather_sky_.step(dt_sec, time_sec_, sun_elev_deg_, weather_, biome_row_, 1.0f, frame_idx_ == 0, sun_az_rad_);
+    weather_sky_.step(sim_dt, time_sec_, sun_elev_deg_, weather_, biome_row_, 1.0f, frame_idx_ == 0, sun_az_rad_);
     float camp_dist = std::hypot(static_cast<float>(origin_.world_x) - 4.6f, static_cast<float>(origin_.world_z) - 13.8f);
     float wind_lvl = weather_ == WeatherState::Blizzard ? 0.9f : 0.25f;
 
@@ -353,7 +355,7 @@ void GameSimulation::step_and_render(float dt_sec, const PlayerInput& input, GlC
     bool look_at_beast = ((b_dx * fx + b_dz * fz) / b_d) > 0.65f;
     float move_noise = pl_spd / 9.0f * (weather_sky_.state().step_crunch_mul);
     CoopEventFlags coop_ev{};
-    coop_.step(dt_sec, time_sec_, atmo, day_number_, pre_b.phase, pre_b.pos, pre_b.aggro,
+    coop_.step(sim_dt, time_sec_, atmo, day_number_, pre_b.phase, pre_b.pos, pre_b.aggro,
                pre_b.frost_aura_rad, look_at_beast,
                {static_cast<float>(origin_.world_x), static_cast<float>(origin_.world_y), static_cast<float>(origin_.world_z)},
                {vx_pre, 0.0f, vz_pre}, yaw_, flash_on, move_noise, in_cabin_, (in_water_y > -100.0f),
@@ -362,7 +364,7 @@ void GameSimulation::step_and_render(float dt_sec, const PlayerInput& input, GlC
         audio_.play_3d(CLIP_TREE_SNAP, coop_ev.trap_flare_pos, 0.90f, 0.85f, true, 0.015f);
     }
 
-    director_.step(dt_sec, time_sec_,
+    director_.step(sim_dt, time_sec_,
                    {static_cast<float>(origin_.world_x), static_cast<float>(origin_.world_y), static_cast<float>(origin_.world_z)},
                    pl_spd, {fx, 0.0f, fz}, flash_on, camp_dist < 7.8f, on_tower_, wind_lvl, cells_,
                    &coop_, day_number_, weather_ == WeatherState::Blizzard, weather_ == WeatherState::AuroraNight, &coop_ev);
@@ -379,10 +381,10 @@ void GameSimulation::step_and_render(float dt_sec, const PlayerInput& input, GlC
         audio_.play_3d(CLIP_TREE_SNAP, beast.damaged_tree_pos, 0.95f, 0.94f, true, 0.008f);
         audio_.play_3d(CLIP_TREE_FALL, beast.damaged_tree_pos, 0.90f, 0.90f, true, 0.008f);
     }
-    mobs_.step(dt_sec, time_sec_, beast, director_.preview_jaw_hint());
+    mobs_.step(sim_dt, time_sec_, beast, director_.preview_jaw_hint());
     mobs_.upload_bones_gl();
-    beast_quake_ *= std::exp(-6.5f * dt_sec);
-    quake_phase_ += dt_sec * 36.0f;
+    beast_quake_ *= std::exp(-6.5f * sim_dt);
+    quake_phase_ += sim_dt * 36.0f;
     for (const auto& ev : mobs_.consume_step_events()) {
         if (footprints_.size() >= 256u) footprints_.erase(footprints_.begin());
         footprints_.push_back({static_cast<double>(ev.pos.x), static_cast<double>(ev.pos.z),
@@ -472,7 +474,7 @@ void GameSimulation::step_and_render(float dt_sec, const PlayerInput& input, GlC
     }
 
     cascaded_3d_.update({static_cast<float>(origin_.world_x), static_cast<float>(origin_.world_y), static_cast<float>(origin_.world_z)},
-                        {fx, fz}, atmo.sun_dir, atmo.sun_col, height_clip_, cells_, static_lights, frame_idx_ == 0, biome_row_, dt_sec);
+                        {fx, fz}, atmo.sun_dir, atmo.sun_col, height_clip_, cells_, static_lights, frame_idx_ == 0, biome_row_, dt_sec, &workers_);
     pak_.update_refl_map(static_cast<float>(origin_.world_x), static_cast<float>(origin_.world_z), cells_);
 
     // 3D Atmospheric Soundscape + Directional Wendigo Breath/Growls + Nocturnal Wood Creaks
@@ -534,9 +536,9 @@ void GameSimulation::step_and_render(float dt_sec, const PlayerInput& input, GlC
     // Cull & Render inside Thermal Triangle Cap (scales down gracefully if thermal rung rises!)
     float aspect = static_cast<float>(hwc.active_w()) / std::max(1.0f, static_cast<float>(hwc.active_h()));
     Mat4 vp = mat4_mul(mat4_persp(46.0f * (3.14159265f / 180.0f), aspect, 0.3f, 540.0f), mat4_look(origin_.rel_pos, yaw_, pitch_));
-    wildlife_.step_and_cull(dt_sec, time_sec_, origin_, vp, beast.pos, !beast.defeated, 135.0f);
+    wildlife_.step_and_cull(sim_dt, time_sec_, origin_, vp, beast.pos, !beast.defeated, 135.0f);
     wildlife_.upload_instances_gl();
-    uint32_t dyn_tri_cap = (hwc.rung() >= 2) ? 55000u : 75000u;
+    uint32_t dyn_tri_cap = (hwc.rung() >= 2) ? 55000u : 0u;
     uint32_t dynamic_mob_tris = mobs_.tris_total() + wildlife_.visible_tris() + 650u;
     culler_.evaluate(origin_, yaw_, pitch_, {fx, 0.0f, fz}, vp, cells_.epoch(), cells_.active_cells(),
                      height_clip_, 7500u, dynamic_mob_tris, dyn_tri_cap, cull_out_, &cells_.falling_trees(), settings_.lod_level);
@@ -566,8 +568,8 @@ void GameSimulation::step_and_render(float dt_sec, const PlayerInput& input, GlC
     // Update Water Splash Emitters & Wave Ages for Player, Wendigo & Caribou Herd wading/running in water!
     float* sage[4] = {&splash_age_.x, &splash_age_.y, &splash_age_.z, &splash_age_.w};
     for (int s = 0; s < 4; ++s) {
-        splashes_[s].w = std::max(0.0f, splashes_[s].w - dt_sec * 0.55f);
-        *sage[s] += dt_sec;
+        splashes_[s].w = std::max(0.0f, splashes_[s].w - sim_dt * 0.55f);
+        *sage[s] += sim_dt;
     }
     auto check_entity_water = [&](float ex, float ez, float ey_ground, float& out_wy) -> bool {
         float pdx = (ex - (-5.2f)) / 3.8f, pdz = (ez - 6.2f) / (3.8f * 0.72f);

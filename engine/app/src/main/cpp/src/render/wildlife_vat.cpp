@@ -42,24 +42,115 @@ void push_limb(std::vector<VatSkinnedVert>& v, std::vector<uint16_t>& idx,
     }
 }
 
-void build_lowpoly_caribou(std::vector<VatSkinnedVert>& v, std::vector<uint16_t>& idx) {
-    // Stylized 6-bone boreal caribou (~116 tris total, strictly < 256 verts for VAT texelFetch!)
-    // Bone 0: Torso, Bone 1: Neck/Head/Antlers, 2:FL, 3:FR, 4:HR, 5:HL
-    push_limb(v, idx, {0.0f, 0.86f, -0.58f}, {0.0f, 0.91f,  0.46f}, 0.18f, 0.22f, 0.22f, 0.26f, 6, 0, 0.74f, 0.84f, 155, 185);
-    push_limb(v, idx, {0.0f, 0.92f, -0.54f}, {0.0f, 1.05f, -0.74f}, 0.06f, 0.06f, 0.01f, 0.01f, 3, 0, 0.88f, 0.98f, 244, 255); // White tail
-    push_limb(v, idx, {0.0f, 0.82f,  0.34f}, {0.0f, 1.02f,  0.56f}, 0.16f, 0.18f, 0.13f, 0.15f, 5, 1, 0.82f, 0.92f, 200, 245); // Ruff
-    push_limb(v, idx, {0.0f, 0.98f,  0.42f}, {0.0f, 1.38f,  0.65f}, 0.14f, 0.16f, 0.10f, 0.11f, 4, 1, 0.80f, 0.92f, 170, 175); // Neck
-    push_limb(v, idx, {0.0f, 1.38f,  0.62f}, {0.0f, 1.35f,  1.02f}, 0.11f, 0.11f, 0.045f, 0.042f, 4, 1, 0.92f, 0.88f, 165, 80); // Head+snout
-    for (float sgn : {-1.0f, 1.0f}) {
-        push_limb(v, idx, {sgn * 0.06f, 1.48f, 0.68f}, {sgn * 0.22f, 1.92f, 0.58f}, 0.022f, 0.022f, 0.008f, 0.008f, 3, 1, 0.95f, 1.00f, 240, 255);
+struct LoftRing {
+    Vec3 center;
+    Vec3 fwd;
+    float rx;
+    float ry;
+    float ao;
+    uint8_t bone;
+    uint8_t tint;
+};
+
+void push_loft(std::vector<VatSkinnedVert>& v, std::vector<uint16_t>& idx,
+               const std::vector<LoftRing>& rings, int sides, bool cap_start, bool cap_end) {
+    if (rings.size() < 2) return;
+    const uint16_t stride = static_cast<uint16_t>(sides + 1);
+    const uint16_t base = static_cast<uint16_t>(v.size());
+    for (size_t r = 0; r < rings.size(); ++r) {
+        const auto& rg = rings[r];
+        Vec3 fwd = normalize3(rg.fwd);
+        Vec3 ref_up = (std::abs(fwd.y) > 0.92f) ? Vec3{0.0f, 0.0f, 1.0f} : Vec3{0.0f, 1.0f, 0.0f};
+        Vec3 right = normalize3(cross3(ref_up, fwd));
+        Vec3 up = cross3(fwd, right);
+        float vcoord = static_cast<float>(r) / static_cast<float>(rings.size() - 1);
+        for (int s = 0; s <= sides; ++s) {
+            float a = (static_cast<float>(s) / static_cast<float>(sides)) * 6.2831853f;
+            float ca = std::cos(a), sa = std::sin(a);
+            Vec3 nr = normalize3(right * ca + up * sa);
+            float u = static_cast<float>(s) / static_cast<float>(sides);
+            v.push_back({rg.center + right * (ca * rg.rx) + up * (sa * rg.ry), nr, {u * 0.4f + 0.3f, vcoord * 0.6f + 0.2f}, rg.ao, 0.84f, rg.bone, rg.tint});
+        }
     }
-    auto add_leg = [&](float lx, float lz, float r0, uint8_t b) {
-        push_limb(v, idx, {lx, 0.94f, lz}, {lx * 0.94f, 0.04f, lz + 0.01f}, r0, r0 * 1.1f, 0.038f, 0.042f, 4, b, 0.72f, 0.56f, 150, 46);
+    for (size_t r = 0; r + 1 < rings.size(); ++r) {
+        uint16_t r0 = base + static_cast<uint16_t>(r) * stride;
+        uint16_t r1 = r0 + stride;
+        for (int s = 0; s < sides; ++s) {
+            uint16_t a = r0 + static_cast<uint16_t>(s), b = r1 + static_cast<uint16_t>(s);
+            idx.push_back(a); idx.push_back(a + 1); idx.push_back(b);
+            idx.push_back(a + 1); idx.push_back(b + 1); idx.push_back(b);
+        }
+    }
+    if (cap_start) {
+        const auto& rg = rings.front();
+        uint16_t c = static_cast<uint16_t>(v.size());
+        v.push_back({rg.center, normalize3(rg.fwd * -1.0f), {0.5f, 0.2f}, rg.ao, 0.84f, rg.bone, rg.tint});
+        for (int s = 0; s < sides; ++s) {
+            idx.push_back(c); idx.push_back(base + static_cast<uint16_t>(s + 1)); idx.push_back(base + static_cast<uint16_t>(s));
+        }
+    }
+    if (cap_end) {
+        const auto& rg = rings.back();
+        uint16_t c = static_cast<uint16_t>(v.size());
+        uint16_t last = base + static_cast<uint16_t>(rings.size() - 1) * stride;
+        v.push_back({rg.center, normalize3(rg.fwd), {0.5f, 0.8f}, rg.ao, 0.84f, rg.bone, rg.tint});
+        for (int s = 0; s < sides; ++s) {
+            idx.push_back(c); idx.push_back(last + static_cast<uint16_t>(s)); idx.push_back(last + static_cast<uint16_t>(s + 1));
+        }
+    }
+}
+
+void build_lowpoly_caribou(std::vector<VatSkinnedVert>& v, std::vector<uint16_t>& idx) {
+    // Seamless, gap-free 6-bone sculpted boreal deer/caribou (< 512 verts for VAT texelFetch!)
+    // Bone 0: Torso, Bone 1: Neck/Head/Eyes/Ears/Antlers, 2:FL, 3:FR, 4:HR, 5:HL
+
+    // 1. Continuous seamless torso (closed rump -> loin -> ribcage -> chest -> closed brisket)
+    push_loft(v, idx, {
+        {{0.0f, 0.86f, -0.58f}, {0.0f, 0.08f, 1.0f}, 0.11f, 0.13f, 0.68f, 0, 152},
+        {{0.0f, 0.89f, -0.44f}, {0.0f, 0.05f, 1.0f}, 0.17f, 0.21f, 0.74f, 0, 162},
+        {{0.0f, 0.90f, -0.10f}, {0.0f, 0.05f, 1.0f}, 0.18f, 0.22f, 0.80f, 0, 170},
+        {{0.0f, 0.92f,  0.26f}, {0.0f, 0.06f, 1.0f}, 0.20f, 0.25f, 0.85f, 0, 178},
+        {{0.0f, 0.95f,  0.48f}, {0.0f, 0.06f, 1.0f}, 0.15f, 0.18f, 0.88f, 0, 192},
+        {{0.0f, 0.95f,  0.56f}, {0.0f, 0.02f, 1.0f}, 0.09f, 0.11f, 0.88f, 0, 205},
+    }, 8, true, true);
+    // White tail & rump patch (anchored inside rump)
+    push_limb(v, idx, {0.0f, 0.92f, -0.52f}, {0.0f, 1.05f, -0.72f}, 0.055f, 0.060f, 0.012f, 0.014f, 4, 0, 0.88f, 0.98f, 244, 255);
+
+    // 2. Continuous seamless neck -> skull -> snout -> nose (Bone 1, zero joint gaps!)
+    push_loft(v, idx, {
+        {{0.0f, 0.90f,  0.40f}, {0.0f,  0.85f, 0.50f}, 0.145f, 0.165f, 0.80f, 1, 215},
+        {{0.0f, 1.04f,  0.48f}, {0.0f,  0.85f, 0.52f}, 0.132f, 0.148f, 0.84f, 1, 182},
+        {{0.0f, 1.24f,  0.58f}, {0.0f,  0.82f, 0.56f}, 0.110f, 0.122f, 0.90f, 1, 176},
+        {{0.0f, 1.40f,  0.66f}, {0.0f,  0.25f, 0.96f}, 0.100f, 0.105f, 0.94f, 1, 168},
+        {{0.0f, 1.41f,  0.83f}, {0.0f, -0.22f, 0.97f}, 0.072f, 0.074f, 0.94f, 1, 152},
+        {{0.0f, 1.35f,  1.05f}, {0.0f, -0.25f, 0.96f}, 0.034f, 0.032f, 0.88f, 1, 22},
+    }, 8, true, true);
+
+    // Glossy dark eyes + ears + curved branching antlers (Bone 1)
+    for (float sgn : {-1.0f, 1.0f}) {
+        push_limb(v, idx, {sgn * 0.076f, 1.435f, 0.77f}, {sgn * 0.092f, 1.435f, 0.81f}, 0.015f, 0.015f, 0.012f, 0.012f, 4, 1, 0.95f, 0.95f, 8, 8); // Eye
+        push_limb(v, idx, {sgn * 0.070f, 1.45f, 0.65f}, {sgn * 0.165f, 1.60f, 0.60f}, 0.028f, 0.022f, 0.008f, 0.006f, 4, 1, 0.88f, 0.96f, 160, 195); // Ear
+        push_loft(v, idx, {
+            {{sgn * 0.048f, 1.46f, 0.68f}, {sgn * 0.35f, 0.85f, -0.35f}, 0.022f, 0.022f, 0.95f, 1, 232},
+            {{sgn * 0.175f, 1.72f, 0.56f}, {sgn * 0.25f, 0.90f,  0.30f}, 0.015f, 0.015f, 0.98f, 1, 244},
+            {{sgn * 0.235f, 1.96f, 0.66f}, {sgn * 0.20f, 0.90f,  0.35f}, 0.006f, 0.006f, 1.00f, 1, 255},
+        }, 4, false, true);
+        push_limb(v, idx, {sgn * 0.110f, 1.62f, 0.62f}, {sgn * 0.135f, 1.77f, 0.79f}, 0.012f, 0.012f, 0.005f, 0.005f, 3, 1, 0.96f, 1.00f, 240, 255);
+    }
+
+    // 3. Continuous seamless 3-segment legs (hip -> knee/hock -> cannon -> hoof)
+    auto add_leg = [&](float lx, float lz, float r0, float knee_z, uint8_t b) {
+        push_loft(v, idx, {
+            {{lx * 0.96f, 0.96f, lz},          {0.0f, -1.0f, knee_z * 2.0f}, r0,     r0 * 1.15f, 0.72f, b, 155},
+            {{lx * 0.94f, 0.46f, lz + knee_z}, {0.0f, -1.0f, 0.0f},          0.044f, 0.047f,     0.78f, b, 140},
+            {{lx * 0.92f, 0.07f, lz},          {0.0f, -1.0f, 0.15f},         0.034f, 0.038f,     0.70f, b, 76},
+            {{lx * 0.92f, 0.00f, lz + 0.02f},  {0.0f, -1.0f, 0.15f},         0.040f, 0.050f,     0.55f, b, 32},
+        }, 6, true, true);
     };
-    add_leg(-0.14f,  0.34f, 0.090f, 2);
-    add_leg( 0.14f,  0.34f, 0.090f, 3);
-    add_leg( 0.14f, -0.38f, 0.110f, 4);
-    add_leg(-0.14f, -0.38f, 0.110f, 5);
+    add_leg(-0.14f,  0.34f, 0.095f, -0.025f, 2); // Front-L
+    add_leg( 0.14f,  0.34f, 0.095f, -0.025f, 3); // Front-R
+    add_leg( 0.14f, -0.38f, 0.120f, -0.055f, 4); // Hind-R
+    add_leg(-0.14f, -0.38f, 0.120f, -0.055f, 5); // Hind-L
 }
 
 Vec3 rotate_pivot_x(Vec3 p, Vec3 pivot, float angle) {
@@ -143,22 +234,32 @@ void WildlifeVatSystem::init_gl() {
     for (int cl = 0; cl < VAT_CLIPS; ++cl) {
         for (int fr = 0; fr < VAT_FRAMES; ++fr) {
             float cyc = (static_cast<float>(fr) / static_cast<float>(VAT_FRAMES)) * 6.2831853f;
-            float bob = (cl == 0) ? 0.0f : (std::abs(std::sin(cyc)) * (cl == 3 ? 0.14f : (cl == 2 ? 0.09f : 0.045f)));
+            float bob = (cl == 0) ? 0.0f : (std::abs(std::sin(cyc)) * (cl == 3 ? 0.10f : (cl == 2 ? 0.065f : 0.032f)));
             float neck_ang = (cl == 0) ? (-0.72f + std::sin(cyc) * 0.14f) : ((cl == 3) ? (0.14f + std::sin(cyc) * 0.10f) : std::sin(cyc * 2.0f) * 0.05f);
-            float fl_ang = (cl == 0) ? 0.0f : std::sin(cyc) * ((cl == 3) ? 0.72f : (cl == 2 ? 0.50f : 0.32f));
-            float fr_ang = (cl == 0) ? 0.0f : std::sin(cyc + (cl == 3 ? 0.55f : 3.14159f)) * ((cl == 3) ? 0.72f : (cl == 2 ? 0.50f : 0.32f));
-            float hr_ang = (cl == 0) ? 0.0f : std::sin(cyc + (cl == 3 ? 3.14159f : 0.0f)) * ((cl == 3) ? 0.75f : (cl == 2 ? 0.52f : 0.34f));
-            float hl_ang = (cl == 0) ? 0.0f : std::sin(cyc + (cl == 3 ? 3.65f : 3.14159f)) * ((cl == 3) ? 0.75f : (cl == 2 ? 0.52f : 0.34f));
+            float fl_ang = (cl == 0) ? 0.0f : std::sin(cyc) * ((cl == 3) ? 0.54f : (cl == 2 ? 0.40f : 0.26f));
+            float fr_ang = (cl == 0) ? 0.0f : std::sin(cyc + (cl == 3 ? 0.55f : 3.14159f)) * ((cl == 3) ? 0.54f : (cl == 2 ? 0.40f : 0.26f));
+            float hr_ang = (cl == 0) ? 0.0f : std::sin(cyc + (cl == 3 ? 3.14159f : 0.0f)) * ((cl == 3) ? 0.56f : (cl == 2 ? 0.42f : 0.28f));
+            float hl_ang = (cl == 0) ? 0.0f : std::sin(cyc + (cl == 3 ? 3.65f : 3.14159f)) * ((cl == 3) ? 0.56f : (cl == 2 ? 0.42f : 0.28f));
+
+            auto bend_leg = [&](Vec3 p, float lx, float lz, float ang, float knee_off, bool is_front) {
+                Vec3 hip{lx, 0.94f, lz};
+                Vec3 knee{lx * 0.94f, 0.46f, lz + knee_off};
+                float knee_bend = is_front ? std::max(0.0f, -ang) * 0.65f : -std::max(0.0f, ang) * 0.55f;
+                if (p.y < 0.46f) {
+                    p = rotate_pivot_x(p, knee, knee_bend);
+                }
+                return rotate_pivot_x(p, hip, ang);
+            };
 
             int row = cl * VAT_FRAMES + fr;
             for (int vi = 0; vi < v_cnt && vi < VAT_W; ++vi) {
                 const VatSkinnedVert& sv = verts[vi];
                 Vec3 p = sv.pos;
-                if (sv.bone == 1) p = rotate_pivot_x(p, {0.0f, 0.98f, 0.42f}, neck_ang);
-                else if (sv.bone == 2) p = rotate_pivot_x(p, {-0.14f, 0.94f, 0.34f}, fl_ang);
-                else if (sv.bone == 3) p = rotate_pivot_x(p, { 0.14f, 0.94f, 0.34f}, fr_ang);
-                else if (sv.bone == 4) p = rotate_pivot_x(p, { 0.14f, 0.94f, -0.38f}, hr_ang);
-                else if (sv.bone == 5) p = rotate_pivot_x(p, {-0.14f, 0.94f, -0.38f}, hl_ang);
+                if (sv.bone == 1) p = rotate_pivot_x(p, {0.0f, 0.98f, 0.44f}, neck_ang);
+                else if (sv.bone == 2) p = bend_leg(p, -0.14f,  0.34f, fl_ang, -0.025f, true);
+                else if (sv.bone == 3) p = bend_leg(p,  0.14f,  0.34f, fr_ang, -0.025f, true);
+                else if (sv.bone == 4) p = bend_leg(p,  0.14f, -0.38f, hr_ang, -0.055f, false);
+                else if (sv.bone == 5) p = bend_leg(p, -0.14f, -0.38f, hl_ang, -0.055f, false);
                 p.y += bob;
                 size_t dst = (static_cast<size_t>(row) * VAT_W + static_cast<size_t>(vi)) * 4u;
                 vat_f16[dst + 0] = float_to_half(p.x);

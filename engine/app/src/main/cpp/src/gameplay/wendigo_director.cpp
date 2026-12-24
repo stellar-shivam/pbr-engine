@@ -369,10 +369,10 @@ void WendigoDirector::step(float dt_sec, float time_sec, Vec3 player_pos, float 
         float next_z = tel_.pos.z + (tdz / tdist) * mv;
         // Boarded walls block Wendigo clipping inside the Cabin!
         float clx = next_x - HeightClipmap::CABIN_X, clz = next_z - HeightClipmap::CABIN_Z;
-        if (std::abs(clx) < 3.45f && std::abs(clz) < 2.95f) {
-            float dxw = 3.45f - std::abs(clx), dzw = 2.95f - std::abs(clz);
-            if (dxw < dzw) next_x = HeightClipmap::CABIN_X + (clx >= 0 ? 3.45f : -3.45f);
-            else           next_z = HeightClipmap::CABIN_Z + (clz >= 0 ? 2.95f : -2.95f);
+        if (std::abs(clx) < 3.45f * HeightClipmap::LANDMARK_SCALE && std::abs(clz) < 2.95f * HeightClipmap::LANDMARK_SCALE) {
+            float dxw = 3.45f * HeightClipmap::LANDMARK_SCALE - std::abs(clx), dzw = 2.95f * HeightClipmap::LANDMARK_SCALE - std::abs(clz);
+            if (dxw < dzw) next_x = HeightClipmap::CABIN_X + (clx >= 0 ? 3.45f * HeightClipmap::LANDMARK_SCALE : -3.45f * HeightClipmap::LANDMARK_SCALE);
+            else           next_z = HeightClipmap::CABIN_Z + (clz >= 0 ? 2.95f * HeightClipmap::LANDMARK_SCALE : -2.95f * HeightClipmap::LANDMARK_SCALE);
         }
         tel_.pos.x = next_x;
         tel_.pos.z = next_z;

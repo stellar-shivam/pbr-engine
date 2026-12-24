@@ -21,11 +21,13 @@ constexpr HeroTreeDef kHeroDefs[] = {
 };
 
 bool is_landmark_or_water(float x, float z, float tree_pad) {
+    // Keep the downhill approach to the fire clear of enlarged tree crowns.
+    if (z > 6.0f && z < 15.0f && std::abs(x - 0.72f*(z-7.0f)) < 3.6f) return true;
     float rpd = HeightClipmap::river_perp_dist(x, z);
     float rhw = HeightClipmap::river_half_width(x);
     if (rpd < rhw + tree_pad + 1.0f) return true;
-    if (std::hypot(x - HeightClipmap::TOWER_X, z - HeightClipmap::TOWER_Z) < 5.6f + tree_pad * 0.6f) return true;
-    if (std::hypot(x - HeightClipmap::CABIN_X, z - HeightClipmap::CABIN_Z) < 5.8f + tree_pad * 0.6f) return true;
+    if (std::hypot(x - HeightClipmap::TOWER_X, z - HeightClipmap::TOWER_Z) < 5.6f * HeightClipmap::LANDMARK_SCALE + tree_pad * 0.6f) return true;
+    if (std::hypot(x - HeightClipmap::CABIN_X, z - HeightClipmap::CABIN_Z) < 5.8f * HeightClipmap::LANDMARK_SCALE + tree_pad * 0.6f) return true;
     float bz = HeightClipmap::river_center_z(HeightClipmap::BRIDGE_X);
     if (std::abs(x - HeightClipmap::BRIDGE_X) < 3.8f + tree_pad * 0.5f && std::abs(z - bz) < rhw + 7.0f) return true;
     // Keep narrow scenic sightline trails open from spawn -> bridge & watchtower!
@@ -44,6 +46,12 @@ std::shared_ptr<SpatialCell> CellStreamer::build_cell_cpu(int32_t cx, int32_t cz
     cell->z1 = cell->z0 + CELL_SIZE;
 
     float min_y = 1e9f, max_y = -1e9f;
+    auto plant = [&](TreeInstance tree) {
+        tree.h *= HeightClipmap::LANDMARK_SCALE;
+        tree.r *= HeightClipmap::LANDMARK_SCALE;
+        tree.crown_r *= HeightClipmap::LANDMARK_SCALE;
+        cell->trees.push_back(tree);
+    };
     auto track_y = [&](float y) {
         if (y < min_y) min_y = y;
         if (y > max_y) max_y = y;
@@ -71,8 +79,8 @@ std::shared_ptr<SpatialCell> CellStreamer::build_cell_cpu(int32_t cx, int32_t cz
             if (static_cast<int32_t>(std::floor(hd.x / CELL_SIZE)) == cx &&
                 static_cast<int32_t>(std::floor(hd.z / CELL_SIZE)) == cz) {
                 float y = HeightClipmap::terrain_height(hd.x, hd.z);
-                cell->trees.push_back({hd.x, y, hd.z, hd.h, hd.r, hd.lean, 1.35f + hash2u(i, 5) * 0.85f, i + 1, true});
-                track_y(y); track_y(y + hd.h);
+                plant({hd.x, y, hd.z, hd.h, hd.r, hd.lean, 1.35f + hash2u(i, 5) * 0.85f, i + 1, true});
+                track_y(y); track_y(y + hd.h * HeightClipmap::LANDMARK_SCALE);
             }
         }
         if (cx == -1 && cz == 0) {
@@ -101,7 +109,7 @@ std::shared_ptr<SpatialCell> CellStreamer::build_cell_cpu(int32_t cx, int32_t cz
             std::hypot(tx, tz - 27.2f) < 7.8f || is_landmark_or_water(tx, tz, 2.2f)) continue;
         float ty = HeightClipmap::terrain_height(tx, tz);
         float h = 10.2f + hash2u(i * 11 + cx, cz * 5) * 5.6f;
-        cell->trees.push_back({
+        plant({
             tx, ty, tz, h,
             0.14f + hash2u(i, cx + cz * 7) * 0.06f,
             (hash2u(cx * 3 + i, cz * 5) - 0.5f) * 0.07f,
@@ -109,7 +117,7 @@ std::shared_ptr<SpatialCell> CellStreamer::build_cell_cpu(int32_t cx, int32_t cz
             ((cx & 255) << 8) ^ (cz & 255) ^ (i * 37),
             std::abs(cx) <= 2 && std::abs(cz) <= 2
         });
-        track_y(ty); track_y(ty + h);
+        track_y(ty); track_y(ty + h * HeightClipmap::LANDMARK_SCALE);
     }
 
     int rock_count = 1 + static_cast<int>(hash2u(cx * 5 + 11, cz - 7) * 4.0f);
@@ -130,13 +138,13 @@ std::shared_ptr<SpatialCell> CellStreamer::build_cell_cpu(int32_t cx, int32_t cz
         if (std::hypot(sx_p + 5.2f, sz_p - 6.2f) < 4.8f || std::hypot(sx_p, sz_p - 27.2f) < 4.5f || is_landmark_or_water(sx_p, sz_p, 1.4f)) continue;
         float sy = HeightClipmap::terrain_height(sx_p, sz_p);
         float sh = 2.4f + hash2u(i * 7 + cx, cz * 13) * 2.2f;
-        cell->trees.push_back({
+        plant({
             sx_p, sy, sz_p, sh, 0.08f,
             (hash2u(cx + i, cz) - 0.5f) * 0.04f,
             0.55f + hash2u(i, cx + cz) * 0.35f,
             ((cx & 255) << 8) ^ (cz & 255) ^ (i * 59 + 7), false
         });
-        track_y(sy + sh);
+        track_y(sy + sh * HeightClipmap::LANDMARK_SCALE);
     }
 
     if (!in_hero && hash2u(cx * 29, cz * 37) > 0.94f) {

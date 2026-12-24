@@ -472,32 +472,40 @@ void SkeletalMobs::init_gl() {
                                uint8_t bone, float ao0, float ao1, uint8_t tint_lo, uint8_t tint_hi) {
             add_tapered_limb(verts, idx, p0, p1, rx0, rz0, rx1, rz1, sides, 10, bone, ao0, ao1, tint_lo, tint_hi);
         };
-        add_caribou({0.0f, 0.858f, -0.613f}, {0.0f, 0.893f, -0.105f}, 0.172f, 0.219f, 0.184f, 0.228f, 8, 0, 0.72f, 0.78f, 155, 165);
-        add_caribou({0.0f, 0.893f, -0.105f}, {0.0f, 0.928f,  0.455f}, 0.184f, 0.228f, 0.221f, 0.277f, 8, 0, 0.78f, 0.85f, 165, 180);
-        add_caribou({0.0f, 0.805f,  0.350f}, {0.0f, 1.033f,  0.595f}, 0.166f, 0.189f, 0.140f, 0.161f, 6, 0, 0.82f, 0.90f, 195, 240);
-        // Frosted winter mane/chest ruff & tufted white tail silhouette fins (0 extra draws!)
-        for (int rf = 0; rf < 5; ++rf) {
-            float rx = (static_cast<float>(rf) - 2.0f) * 0.045f;
-            float ry = 0.86f - std::abs(rx) * 0.25f;
-            add_caribou({rx, ry, 0.44f}, {rx * 1.18f, ry - 0.16f, 0.57f - std::abs(rx) * 0.15f}, 0.042f, 0.036f, 0.008f, 0.008f, 3, 1, 0.78f, 0.95f, 210, 248);
+        // Smooth 3-segment sculpted torso (hindquarters -> barrel -> broad winter shoulders)
+        add_caribou({0.0f, 0.858f, -0.613f}, {0.0f, 0.885f, -0.250f}, 0.168f, 0.214f, 0.186f, 0.232f, 10, 0, 0.70f, 0.78f, 152, 165);
+        add_caribou({0.0f, 0.885f, -0.250f}, {0.0f, 0.915f,  0.140f}, 0.186f, 0.232f, 0.205f, 0.258f, 10, 0, 0.78f, 0.83f, 165, 178);
+        add_caribou({0.0f, 0.915f,  0.140f}, {0.0f, 0.935f,  0.470f}, 0.205f, 0.258f, 0.220f, 0.275f, 10, 0, 0.83f, 0.87f, 178, 190);
+        add_caribou({0.0f, 0.805f,  0.350f}, {0.0f, 1.033f,  0.605f}, 0.166f, 0.189f, 0.140f, 0.161f, 8,  0, 0.82f, 0.90f, 195, 240);
+        // Frosted winter mane/chest ruff & shoulder/rump silhouette fur fins (0 extra draws!)
+        for (int rf = 0; rf < 7; ++rf) {
+            float rx = (static_cast<float>(rf) - 3.0f) * 0.036f;
+            float ry = 0.88f - std::abs(rx) * 0.22f;
+            add_caribou({rx, ry, 0.44f}, {rx * 1.22f, ry - 0.18f, 0.59f - std::abs(rx) * 0.14f}, 0.044f, 0.038f, 0.006f, 0.006f, 4, 1, 0.76f, 0.96f, 208, 250);
         }
-        add_caribou({0.0f, 0.928f, -0.578f}, {0.0f, 1.033f, -0.753f}, 0.067f, 0.077f, 0.026f, 0.032f, 5, 0, 0.88f, 0.98f, 245, 255);
-        add_caribou({0.0f, 0.960f, -0.620f}, {0.0f, 1.095f, -0.815f}, 0.040f, 0.042f, 0.006f, 0.006f, 3, 0, 0.92f, 1.00f, 248, 255);
-
-        add_caribou({0.0f, 0.980f,  0.420f}, {0.0f, 1.365f,  0.648f}, 0.154f, 0.179f, 0.109f, 0.126f, 5, 1, 0.78f, 0.92f, 170, 175);
-        add_caribou({0.0f, 1.365f,  0.613f}, {0.0f, 1.418f,  0.840f}, 0.119f, 0.116f, 0.088f, 0.091f, 5, 1, 0.92f, 0.96f, 172, 160);
-        add_caribou({0.0f, 1.400f,  0.823f}, {0.0f, 1.330f,  1.050f}, 0.081f, 0.077f, 0.044f, 0.039f, 4, 1, 0.92f, 0.88f, 145, 72);
         for (float sgn : {-1.0f, 1.0f}) {
-            add_caribou({sgn * 0.084f, 1.470f, 0.648f}, {sgn * 0.166f, 1.628f, 0.595f}, 0.032f, 0.025f, 0.009f, 0.007f, 3, 1, 0.88f, 0.96f, 155, 190);
-            add_caribou({sgn * 0.056f, 1.488f, 0.700f}, {sgn * 0.193f, 1.820f, 0.560f}, 0.025f, 0.025f, 0.016f, 0.016f, 3, 1, 0.95f, 1.00f, 240, 250);
-            add_caribou({sgn * 0.193f, 1.820f, 0.560f}, {sgn * 0.289f, 2.065f, 0.700f}, 0.016f, 0.016f, 0.007f, 0.007f, 3, 1, 0.98f, 1.00f, 248, 255);
-            add_caribou({sgn * 0.109f, 1.645f, 0.648f}, {sgn * 0.158f, 1.838f, 0.840f}, 0.014f, 0.014f, 0.005f, 0.005f, 3, 1, 0.96f, 1.00f, 244, 255);
+            add_caribou({sgn * 0.16f, 0.92f, 0.28f}, {sgn * 0.23f, 0.76f, 0.22f}, 0.038f, 0.032f, 0.005f, 0.005f, 4, 0, 0.78f, 0.92f, 175, 210);
+            add_caribou({sgn * 0.13f, 0.88f, -0.46f}, {sgn * 0.18f, 0.75f, -0.58f}, 0.034f, 0.028f, 0.005f, 0.005f, 4, 0, 0.75f, 0.90f, 165, 205);
+        }
+        add_caribou({0.0f, 0.928f, -0.578f}, {0.0f, 1.033f, -0.753f}, 0.067f, 0.077f, 0.026f, 0.032f, 6, 0, 0.88f, 0.98f, 245, 255);
+        add_caribou({0.0f, 0.960f, -0.620f}, {0.0f, 1.095f, -0.815f}, 0.040f, 0.042f, 0.006f, 0.006f, 4, 0, 0.92f, 1.00f, 248, 255);
+
+        // Smooth neck, skull & tapered muzzle
+        add_caribou({0.0f, 0.980f,  0.420f}, {0.0f, 1.365f,  0.648f}, 0.154f, 0.179f, 0.109f, 0.126f, 8, 1, 0.78f, 0.92f, 170, 175);
+        add_caribou({0.0f, 1.365f,  0.613f}, {0.0f, 1.418f,  0.840f}, 0.119f, 0.116f, 0.088f, 0.091f, 8, 1, 0.92f, 0.96f, 172, 160);
+        add_caribou({0.0f, 1.400f,  0.823f}, {0.0f, 1.330f,  1.050f}, 0.081f, 0.077f, 0.044f, 0.039f, 6, 1, 0.92f, 0.88f, 145, 72);
+        for (float sgn : {-1.0f, 1.0f}) {
+            add_caribou({sgn * 0.078f, 1.430f, 0.770f}, {sgn * 0.094f, 1.430f, 0.815f}, 0.016f, 0.016f, 0.012f, 0.012f, 4, 1, 0.95f, 0.95f, 8, 8);
+            add_caribou({sgn * 0.084f, 1.470f, 0.648f}, {sgn * 0.166f, 1.628f, 0.595f}, 0.032f, 0.025f, 0.009f, 0.007f, 4, 1, 0.88f, 0.96f, 155, 190);
+            add_caribou({sgn * 0.056f, 1.488f, 0.700f}, {sgn * 0.193f, 1.820f, 0.560f}, 0.025f, 0.025f, 0.016f, 0.016f, 4, 1, 0.95f, 1.00f, 240, 250);
+            add_caribou({sgn * 0.193f, 1.820f, 0.560f}, {sgn * 0.289f, 2.065f, 0.700f}, 0.016f, 0.016f, 0.007f, 0.007f, 4, 1, 0.98f, 1.00f, 248, 255);
+            add_caribou({sgn * 0.109f, 1.645f, 0.648f}, {sgn * 0.158f, 1.838f, 0.840f}, 0.014f, 0.014f, 0.005f, 0.005f, 4, 1, 0.96f, 1.00f, 244, 255);
         }
 
         auto add_leg = [&](float lx, float lz, float upper_r, uint8_t bone) {
-            add_caribou({lx * 0.96f, 0.963f, lz},         {lx * 0.94f, 0.438f, lz - 0.035f}, upper_r, upper_r * 1.18f, 0.046f, 0.049f, 5, bone, 0.70f, 0.78f, 155, 140);
-            add_caribou({lx * 0.94f, 0.438f, lz - 0.035f}, {lx * 0.92f, 0.070f, lz}, 0.044f, 0.046f, 0.035f, 0.039f, 4, bone, 0.78f, 0.72f, 140, 78);
-            add_caribou({lx * 0.92f, 0.070f, lz}, {lx * 0.92f, 0.00f, lz + 0.021f}, 0.039f, 0.046f, 0.042f, 0.053f, 4, bone, 0.65f, 0.55f, 52, 42);
+            add_caribou({lx * 0.96f, 0.963f, lz},         {lx * 0.94f, 0.438f, lz - 0.035f}, upper_r, upper_r * 1.18f, 0.046f, 0.049f, 6, bone, 0.70f, 0.78f, 155, 140);
+            add_caribou({lx * 0.94f, 0.438f, lz - 0.035f}, {lx * 0.92f, 0.070f, lz}, 0.044f, 0.046f, 0.035f, 0.039f, 6, bone, 0.78f, 0.72f, 140, 78);
+            add_caribou({lx * 0.92f, 0.070f, lz}, {lx * 0.92f, 0.00f, lz + 0.021f}, 0.039f, 0.046f, 0.042f, 0.053f, 6, bone, 0.65f, 0.55f, 52, 42);
         };
         add_leg(-0.144f,  0.350f, 0.098f, 2); // Front-L
         add_leg( 0.144f,  0.350f, 0.098f, 3); // Front-R

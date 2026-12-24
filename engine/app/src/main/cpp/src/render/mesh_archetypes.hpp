@@ -26,25 +26,22 @@ struct StaticInstancedMesh {
     void destroy();
 };
 
+struct StaticBatch {
+    GLuint vao = 0, vbo = 0, ibo = 0;
+    void destroy();
+};
+
 struct TerrainSectorMesh {
-    GLuint vao = 0;
-    GLuint vbo = 0;
-    GLuint ibo = 0;
     GLsizei index_count = 0;
     uint32_t tris = 0;
     int level = 0, sx = 1, sz = 1;
     float max_r = 16.0f;
-    void destroy();
 };
 
 struct HorizonWedgeMesh {
-    GLuint vao = 0;
-    GLuint vbo = 0;
-    GLuint ibo = 0;
     GLsizei index_count = 0;
     uint32_t tris = 0;
     float dir_x = 0.0f, dir_z = -1.0f;
-    void destroy();
 };
 
 class MeshArchetypeStore {
@@ -52,6 +49,7 @@ public:
     void init_gl();
     void destroy_gl();
 
+    StaticBatch terrain_batch, horizon_batch;
     std::vector<TerrainSectorMesh> terrain_sectors; // 5 clipmap levels x 4 quadrants
     std::vector<HorizonWedgeMesh> horizon_wedges;   // 16 wedges covering full 360 deg
 
@@ -60,7 +58,7 @@ public:
     StaticInstancedMesh lod0_core;       // Opaque inner branch/needle core (HSR!)
     StaticInstancedMesh lod0_twig_card;  // 0-20m Sculpted 6-tri Octagon Cutout Cards
     StaticInstancedMesh lod1_crown;      // Smooth omnidirectional conifer cluster (zero 90-deg pops!)
-    StaticInstancedMesh shadow_crown_cone; // 4-tri single-cone pyramid for crisp 1-triangle LOD1/hero shadows!
+    StaticInstancedMesh shadow_tree; // 78 spray triangles and 8 trunk faces
     StaticInstancedMesh lod2_spire;      // 24-tri distant horizon spire
     StaticInstancedMesh rock_voronoi;    // Voronoi-fractured granite boulder
     StaticInstancedMesh camp_bevel;      // BevelBox timber shelter + metallic dark iron lantern (corner AO!)
@@ -72,7 +70,7 @@ public:
     StaticInstancedMesh survivor_mesh;   // Co-op Teammates (Parka + Hood + Lantern Pack, 1 instanced draw!)
     StaticInstancedMesh bridge_mesh;     // Arched timber footbridge across winding Taiga river
     StaticInstancedMesh water_disc;      // Pond with shoreDepth vertex attribute
-    TerrainSectorMesh   river_strip;     // Seamless 576m meandering river ribbon (1 draw call!)
+    struct RiverStrip : StaticBatch { GLsizei index_count = 0; uint32_t tris = 0; } river_strip;     // Seamless 576m meandering river ribbon (1 draw call!)
     StaticInstancedMesh contact_decal;   // 8-tri multiplicative foot/crate contact ellipse
     StaticInstancedMesh footprint_decal; // 2-tri world-space snow boot trail quad (up to 256 persistent steps!)
     StaticInstancedMesh weather_shafts;  // 24-tri dynamic sun-locked shafts
@@ -81,7 +79,7 @@ public:
     GLsizei grass_idx_count = 0;
 
     // Zero-hazard shadow-caster VAOs sharing base VBO/IBO with separate frustum-independent instance buffers!
-    GLuint shadow_core_vao = 0, shadow_trunk_vao = 0, shadow_rock_vao = 0;
+    GLuint shadow_core_vao = 0, shadow_rock_vao = 0;
     GLuint shadow_tower_vao = 0, shadow_bridge_vao = 0, shadow_cabin_vao = 0;
     GLuint shadow_tree_inst_vbo = 0, shadow_rock_inst_vbo = 0;
 

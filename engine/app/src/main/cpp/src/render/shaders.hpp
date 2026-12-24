@@ -173,13 +173,17 @@ void main() {
         }
         worldPos = vec3(relXZ.x, wy, relXZ.y);
         worldNorm = wn;
-        float slopeSnow = clamp((wn.y - 0.55) * 2.2, 0.0, 1.0);
+        // Zero is wet in the material decoder. Steep dry faces must stay positive.
+        float slopeSnow = clamp((wn.y - 0.55) * 2.2, 0.01, 1.0);
         float inPond = length(vec2(globXZ.x + 5.2, (globXZ.y - 6.2) * 1.35)) < 4.10 ? 1.0 : 0.0;
         float inRiver = (evalRiverPerpDist(globXZ) < evalRiverHalfWidth(globXZ.x) + 0.35 && wy < 4.36) ? 1.0 : 0.0;
         float inBasin = ((inPond > 0.5 && wy < 7.82) || inRiver > 0.5) ? 1.0 : 0.0;
+        // Match GameSimulation::seed_demo_footprints in the clearing. Ease back
+        // toward the bridge axis at the end of the track.
+        farOut = (-0.8 + sin((25.0 - globXZ.y) * 0.14) * 0.9) * smoothstep(0.0, 10.0, globXZ.y);
         uv = globXZ * 0.42;
         matId = 3.0;
-        float basinDepth = (inRiver > 0.5) ? smoothstep(4.36, 3.85, wy) : smoothstep(7.84, 7.45, wy);
+        float basinDepth = (inRiver > 0.5) ? 1.0 - smoothstep(3.85, 4.36, wy) : 1.0 - smoothstep(7.45, 7.84, wy);
         sssWet = inBasin > 0.5 ? -basinDepth : slopeSnow;
         vAO = 0.92; vRough = 0.55;
         baseCol = fetchBiome(3);
@@ -263,11 +267,28 @@ void main() {
     } else if (u_passMode > 1.5) {
         // 4 Layered Mountain Horizon Rims (295-485m) deeply anchored so flying high never shows a gap!
         vec2 relXZ = u_camPos.xz + a_pos_ao.xz;
-        vec2 globXZ = u_originXZ + relXZ;
-        float gh = evalDistantHeight(globXZ);
-        float wy = (a_pos_ao.y < 0.0) ? -80.0 : (gh * 0.35 + a_pos_ao.y);
-        farOut = 1.0;
-        worldPos = vec3(relXZ.x, wy, relXZ.y);
+        if (vRough < 0.0) {
+            // Move the two silhouette rows with the end of the live tree range.
+            relXZ += normalize(a_pos_ao.xz) * (u_lodScale - 1.0) * 54.0;
+            vec2 root = u_originXZ + relXZ;
+            float ground;
+            vec3 unusedNormal;
+            sampleTerrainClip(root, ground, unusedNormal);
+            float land = smoothstep(0.0, 5.0, evalRiverPerpDist(root) - evalRiverHalfWidth(root.x));
+            worldPos = vec3(relXZ.x, ground + a_pos_ao.y*land, relXZ.y);
+            worldPos.xz += a_norm_rough.xz * uv.x;
+            // Derive a sloping branch coordinate before interpolating.
+            uv.y = uv.y * 6.5 + fract(a_pos_ao.x * 0.37);
+            farOut = smoothstep(30.0, 100.0, u_camPos.y - ground);
+        } else {
+            vec2 globXZ = u_originXZ + relXZ;
+            float gh = evalDistantHeight(globXZ);
+            float wy = (a_pos_ao.y < 0.0) ? -80.0 : (gh * 0.35 + a_pos_ao.y);
+            // The two inner ridges cross the outer terrain grid. Fade their contrast
+            // from above, while preserving the two mountain silhouettes beyond it.
+            farOut = smoothstep(28.0, 86.0, u_camPos.y) * (1.0 - smoothstep(0.35, 0.82, vRough));
+            worldPos = vec3(relXZ.x, wy, relXZ.y);
+        }
     } else {
         uint idx = uint(max(0.0, a_inst.w) + 0.25);
         highp uvec4 ram = texelFetch(u_dataRam, ivec2(int(idx & 255u), int(idx >> 8u)), 0);
@@ -304,20 +325,18 @@ void main() {
             vec3 c2v = normalize(bw - u_camPos);
             vec3 cv = cross(c2v, aw);
             vec3 tR = dot(cv, cv) > 0.0001 ? normalize(cv) : normalize(cross(vec3(0,0,1), aw));
-            float base_r = abs(vRough) * (pH * 0.082);
+            float base_r = abs(vRough) * (pH * 0.128);
             float clamp_r = max(base_r, dCam * u_minPixRad);
             worldPos = bw + tR * ((uv.x * 2.0 - 1.0) * clamp_r);
             worldNorm = tR; vRough = 0.82;
             float isBirch = step(0.64, fract(pSeed * 1.37));
             baseCol = mix(mix(fetchBiome(0), fetchBiome(1), smoothstep(0.18, 0.80, f)), vec3(0.84, 0.82, 0.80), isBirch);
             uv = vec2(clamp(uv.x, 0.0, 1.0) * 1.2, h * 0.55);
-        } else if (matId > 1.5 && matId < 2.5) {
-            // Smooth LOD Morph + Conifer Sway + Physical Chopped Fall Tilt + Wendigo Canopy Shudder!
-            float lod1Far = 72.0 + (u_lodScale - 1.0) * 52.0;
-            float morph = 1.0 - 0.12 * smoothstep(lod1Far - 6.0, lod1Far, dCam);
+        } else if (abs(matId-2.0) < 0.5 || abs(matId-16.0) < 0.5 || abs(matId-8.0) < 0.5) {
+            // Culling uses horizontal distance. Flying up must not collapse a crown.
             float hNorm = clamp(a_pos_ao.y, 0.0, 1.0);
             float sway = sin(a_pos_ao.y * 3.2 + pSeed + u_time * 0.9 * u_windMul) * (0.09 + touchTremor) * hNorm * hNorm + bShudder * hNorm;
-            vec3 lp = vec3(a_pos_ao.x * pC * 11.2 * morph + sway + bPush.x * hNorm, a_pos_ao.y * pH, a_pos_ao.z * pC * 11.2 * morph + bPush.y * hNorm);
+            vec3 lp = vec3(a_pos_ao.x * pC * 11.2 + sway + bPush.x * hNorm, a_pos_ao.y * pH, a_pos_ao.z * pC * 11.2 + bPush.y * hNorm);
             vec3 ln = a_norm_rough.xyz;
             if (fallAng > 0.005) {
                 float cf = cos(fallAng), sf = sin(fallAng);
@@ -329,10 +348,10 @@ void main() {
             baseCol = fetchBiome(4);
         } else if (matId > 16.5) {
             // 0-19.5m Real 3D Tapered Fluted Bark Trunk + Root Buttresses + Branches + Fall Tilt
-            float lean = (float(ram.y >> 8u) - 128.0) * 0.0012;
+            // Keep the trunk, limb roots and sprays on the same animated axis.
             float f = clamp(a_pos_ao.y, 0.0, 1.0), h = a_pos_ao.y * pH;
-            float sway = sin(f * 3.6 + pSeed + u_time * 0.7 * u_windMul) * (0.14 + touchTremor) * f + lean * h + bShudder * f * 0.65;
-            vec3 lp = vec3(a_pos_ao.x * pH + sway + bPush.x * f * 0.45, h, a_pos_ao.z * pH + bPush.y * f * 0.45);
+            float sway = sin(a_pos_ao.y * 3.2 + pSeed + u_time * 0.9 * u_windMul) * (0.09 + touchTremor) * f * f + bShudder * f;
+            vec3 lp = vec3(a_pos_ao.x * pH + sway + bPush.x * f, h, a_pos_ao.z * pH + bPush.y * f);
             vec3 ln = a_norm_rough.xyz;
             if (fallAng > 0.005) {
                 float cf = cos(fallAng), sf = sin(fallAng);
@@ -344,33 +363,6 @@ void main() {
             matId = 0.0; vRough = 0.84;
             float isBirch = step(0.64, fract(pSeed * 1.37));
             baseCol = mix(mix(fetchBiome(0), fetchBiome(1), smoothstep(0.18, 0.80, f)), vec3(0.84, 0.82, 0.80), isBirch);
-        } else if (matId > 15.5 && matId < 16.5) {
-            // 0-19.5m+ Sculpted Alpha-Cutout Conical Twig Sprigs (scaled by manual LOD setting)
-            float fade = 1.0 - smoothstep(15.5 * u_lodScale, 19.5 * u_lodScale, dCam);
-            float hNorm = clamp(a_pos_ao.y, 0.0, 1.0);
-            float sway = sin(a_pos_ao.y * 3.4 + pSeed + u_time * 1.15 * u_windMul) * (0.12 + touchTremor) * hNorm * hNorm;
-            vec3 lp = vec3(a_pos_ao.x * pC * 11.2 * fade + sway, a_pos_ao.y * pH, a_pos_ao.z * pC * 11.2 * fade);
-            vec3 ln = a_norm_rough.xyz;
-            if (fallAng > 0.005) {
-                float cf = cos(fallAng), sf = sin(fallAng);
-                lp = vec3(lp.x, lp.y * cf - lp.z * sf, lp.y * sf + lp.z * cf);
-                ln = vec3(ln.x, ln.y * cf - ln.z * sf, ln.y * sf + ln.z * cf);
-            }
-            worldPos = a_inst.xyz + vec3(lp.x * c - lp.z * s, lp.y, lp.x * s + lp.z * c);
-            worldNorm = normalize(vec3(ln.x * c - ln.z * s, ln.y, ln.x * s + ln.z * c));
-            baseCol = fetchBiome(4);
-        } else if (matId > 7.5 && matId < 8.5) {
-            // Far LOD2 Grounded Pine Spire (-0.28m embed + smooth scaled distance sink!)
-            float hN = clamp(a_pos_ao.y, 0.0, 1.0);
-            float farStart = 132.0 + (u_lodScale - 1.0) * 54.0;
-            float df = smoothstep(farStart + 22.0, farStart, dCam);
-            float sway = sin(hN * 2.8 + pSeed + u_time * 0.7 * u_windMul) * 0.08 * hN;
-            float rx = a_pos_ao.x * pC * 11.2 * (0.35 + 0.65 * df);
-            float ry = a_pos_ao.y * pH * df - 0.28 - (1.0 - df) * 1.4;
-            float rz = a_pos_ao.z * pC * 11.2 * (0.35 + 0.65 * df);
-            worldPos = a_inst.xyz + vec3(rx * c - rz * s + sway, ry, rx * s + rz * c);
-            worldNorm = normalize(vec3(a_norm_rough.x * c - a_norm_rough.z * s, a_norm_rough.y, a_norm_rough.x * s + a_norm_rough.z * c));
-            baseCol = fetchBiome(4);
         } else {
             float scl = pC > 0.05 ? pC : 1.0;
             vec3 lp = a_pos_ao.xyz * scl;
@@ -398,6 +390,7 @@ void main() {
 
 // Native GLSL ES 3.00 Opaque HSR World Fragment Shader (<= 3 Taps, Native mediump, Specular AA, POM-Lite, CASCADED_3D, Hero Shadow!)
 inline constexpr const char* kFS_World = R"(#version 300 es
+uniform highp float u_passMode;
 precision mediump float;
 
 in mediump vec4 v_norm_ao;
@@ -505,31 +498,76 @@ void main() {
     if (matId >= 11.5 && matId < 12.5) {
         // 4 crisp undulating mountain ridge rims clearly visible inside & above golden/blue horizon fog (early exit!)
         mediump vec3 Vh = normalize(u_camPos - v_world_tile.xyz);
-        mediump float stormFog = smoothstep(260.0, 90.0, u_weatherVec.w);
+        mediump float stormFog = 1.0 - smoothstep(90.0, 260.0, u_weatherVec.w);
         mediump float bandT = clamp(0.16 + v_col_rough.a * 0.68 + stormFog * 0.42, 0.16, 0.94);
+        bandT = mix(bandT, 1.0, v_fog_sh.w);
         mediump float crest = smoothstep(-5.0, 24.0, float(v_world_tile.y)) * v_norm_ao.w;
         mediump vec3 ridgeTone = mix(vec3(0.16, 0.22, 0.34) * (u_shSky * 1.12 + 0.16), u_shSky * 0.78 + u_shBounce * 0.30, crest * 0.55);
         mediump float sunV = max(dot(-Vh, u_sunDir), 0.0);
         ridgeTone += u_sunCol * ((sunV * sunV * sunV) * 0.22 * crest);
-        mediump vec3 rLin = mix(ridgeTone, v_fog_sh.rgb, bandT) * u_exposure;
-        fragColor = vec4((rLin * (2.51 * rLin + 0.03)) / (rLin * (2.43 * rLin + 0.59) + 0.14), 1.0);
+        mediump vec3 ridgeAir = u_weatherVec.z < 4.0 ? u_shSky * 0.72 + vec3(0.012,0.020,0.033) : v_fog_sh.rgb;
+        if (v_col_rough.a < 0.0) {
+            // Use the same exposure and weather as the mountains, with a frosted crown.
+            mediump float bough = fract(v_uv_mat.y + abs(v_uv_mat.x)*0.48);
+            ridgeTone = (u_shSky * 0.48 + u_sunCol * 0.044) * (0.18 + 0.85*bough*bough);
+            mediump float haze = smoothstep(u_weatherVec.z, u_weatherVec.w, length(u_camPos - v_world_tile.xyz));
+            mediump float root = 1.0 - smoothstep(0.36, 0.68, v_norm_ao.w);
+            bandT = mix(max(-v_col_rough.a, haze * 0.88), 1.0, root * (0.42 + 0.58*v_fog_sh.w));
+            if (u_weatherVec.z < 4.0) bandT = max(bandT, haze);
+        }
+        mediump vec3 rLin = mix(ridgeTone, ridgeAir, bandT) * (u_exposure * 0.78);
+        mediump vec3 rTon = (rLin * (2.51 * rLin + 0.03)) / (rLin * (2.43 * rLin + 0.59) + 0.14);
+        fragColor = vec4(sqrt(max(rTon, 0.0)), 1.0);
         return;
     }
 
-    mediump vec3 camDelta = u_camPos - v_world_tile.xyz;
-    mediump float invD = inversesqrt(max(dot(camDelta, camDelta), 0.0001));
+    // Squared distances beyond 256 m overflow fp16 and reset distance fog.
+    highp vec3 camDelta = u_camPos - v_world_tile.xyz;
+    highp float invD = inversesqrt(max(dot(camDelta, camDelta), 0.0001));
     mediump vec3 V = camDelta * invD;
     mediump float pixDist = dot(camDelta, V);
+
+    mediump float weight = abs(v_uv_mat.w);
+    // Tagged windows and lanterns emit their own light. No material, cascade or PCF lookup.
+    if (abs(matId - 14.0) < 0.5) {
+        mediump vec3 glassRGB;
+        if (weight > 0.60 && weight < 0.70) {
+            mediump vec2 paneUV = abs(v_uv_mat.xy - 0.5);
+            mediump float edge = max(paneUV.x, paneUV.y);
+            mediump float frame = max(smoothstep(0.422, 0.459, edge),
+                                      1.0 - smoothstep(0.011, 0.026, min(paneUV.x, paneUV.y)));
+            mediump vec2 offset = v_uv_mat.xy - vec2(0.40, 0.34);
+            mediump float glass = max(0.0, 1.0 - dot(offset, offset) * 2.1);
+            glassRGB = mix(vec3(0.28, 0.096, 0.025), vec3(1.16, 0.52, 0.15), glass * glass);
+            glassRGB = mix(glassRGB, vec3(0.012, 0.006, 0.003), frame) * 1.62;
+        } else if (weight > 0.32 && weight < 0.40) {
+            mediump vec2 uv = abs(v_uv_mat.xy);
+            mediump float frame = smoothstep(0.68, 0.82, max(uv.x, uv.y));
+            glassRGB = mix(vec3(1.6, 0.63, 0.105) * (1.25 - dot(uv, uv) * 0.5),
+                         vec3(0.013, 0.009, 0.006), frame) * 1.35;
+        } else {
+            glassRGB = vec3(2.85, 0.96, 0.16) * (0.85 + 0.15 * sin(u_time * 9.0 + float(v_world_tile.x) * 5.0));
+        }
+        mediump float haze = smoothstep(u_weatherVec.z, u_weatherVec.w, pixDist);
+        mediump vec3 c = mix(glassRGB, v_fog_sh.rgb, haze) * (u_exposure * 0.78);
+        c = c * (2.51 * c + 0.03) / (c * (2.43 * c + 0.59) + 0.14);
+        fragColor = vec4(sqrt(max(c, 0.0)), 1.0);
+        return;
+    }
 
     mediump float isWaterMirror = (matId >= 14.5) ? 1.0 : 0.0;
     mediump float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
     mediump vec3 Nm = normalize(v_norm_ao.xyz);
 
     mediump vec4 pbr = vec4(0.5, 0.2, 0.5, 0.5);
-    mediump vec4 wmap = vec4(0.2, 0.2, 0.2, 1.0);
+    // One cascade selection for all opaque and water paths. Keep a lookup free
+    // for the hero shadow on close surfaces, or the planar map on water.
+    bool blendCascades = isWaterMirror < 0.5 && (u_simplePass > 0.5 || pixDist >= 34.0);
+    mediump vec4 wmap = sampleCasc3D(v_world_tile.xz, v_world_tile.w, blendCascades);
     mediump vec4 lut = vec4(0.5, 0.5, ign, 0.5);
     mediump float heroVis = 1.0;
-    mediump float pomShadow = 1.0;
+    mediump float heroMask = 0.0;
+    mediump float reliefVis = 1.0;
     mediump vec3 localReflCol = vec3(0.0);
     mediump float localReflHit = 0.0;
 
@@ -540,10 +578,7 @@ void main() {
     mediump float waterRimIce = 0.0;
     mediump float waveGlint = 0.0;
     mediump float waveH = 0.5;
-    mediump vec3 Ts = vec3(1.0, 0.0, 0.0), Bs = vec3(0.0, 0.0, 1.0);
-    bool hasTBN = false;
     if (isWaterMirror > 0.5) {
-        wmap = sampleCasc3D(v_world_tile.xz, v_world_tile.w, false);
         // Tap 2: Dual-band flowing river ripple normals from 1 RGBA noise fetch (keeps total water taps <= 3!)
         highp vec2 flowUV1 = v_world_tile.xz * 0.21 + vec2(-u_time * 0.14, u_time * 0.045);
         mediump vec4 wn = texture(u_noiseLut, flowUV1);
@@ -570,12 +605,12 @@ void main() {
             highp float rh = fract(sin(dot(rc, vec2(127.1, 311.7))) * 43758.5453);
             highp float rt = fract(u_time * 1.85 + rh * 7.0);
             mediump float rr = length(rf - vec2(fract(rh * 13.7) - 0.5, fract(rh * 29.3) - 0.5) * 0.32);
-            mediump float rainFade = smoothstep(22.0, 5.0, pixDist) * clamp((u_weatherVec.y - 0.25) * 1.4, 0.0, 1.0);
+            mediump float rainFade = (1.0 - smoothstep(5.0, 22.0, pixDist)) * clamp((u_weatherVec.y - 0.25) * 1.4, 0.0, 1.0);
             waveH += cos((rr - rt * 0.48) * 32.0) * exp(-pow((rr - rt * 0.48) / 0.11, 2.0)) * (1.0 - rt) * rainFade * 0.20;
         }
-        mediump float rippleStr = mix(1.45, 0.26, smoothstep(8.0, 62.0, pixDist));
+        mediump float rippleStr = mix(0.24, 0.06, smoothstep(8.0, 58.0, pixDist));
         Nm = normalize(vec3(-float(dFdx(waveH)) * rippleStr, 1.0, -float(dFdy(waveH)) * rippleStr));
-        waterRimIce = max(smoothstep(0.15, 0.02, abs(v_uv_mat.w)) * smoothstep(0.32, 0.78, wn.r * 0.65 + wn.g * 0.45), clamp(splashFoam, 0.0, 0.42));
+        waterRimIce = max((1.0 - smoothstep(0.015, 0.11, abs(v_uv_mat.w))) * smoothstep(0.32, 0.78, wn.r * 0.65 + wn.g * 0.45), clamp(splashFoam, 0.0, 0.42));
         mediump vec3 glintN = normalize(vec3(Nm.x * 1.4, 1.0, Nm.z * 1.4));
         mediump float ndg = max(dot(normalize(V + u_sunDir), glintN), 0.0);
         mediump float gl2 = ndg * ndg; mediump float gl8 = gl2 * gl2; gl8 = gl8 * gl8;
@@ -586,16 +621,17 @@ void main() {
             highp vec4 rp = u_reflVP * vec4(v_world_tile.xyz, 1.0);
             if (rp.w > 0.02) {
                 highp vec2 baseUV = (rp.xy / rp.w) * 0.5 + 0.5;
-                mediump float distScale = mix(0.068, 0.016, smoothstep(8.0, 58.0, pixDist));
+                mediump float distScale = mix(0.019, 0.006, smoothstep(8.0, 58.0, pixDist));
                 highp vec2 suv = clamp(baseUV + vec2(Nm.x, Nm.z * 1.25) * distScale, vec2(0.004), vec2(0.996));
                 mediump vec3 rSrgb = texture(u_reflMap, suv).rgb;
+                rSrgb *= rSrgb; // Decode fast gamma-2.0 back to linear ACES before closed-form inverse!
                 // Closed-form inverse ACES recovers pre-tonemap linear HDR brightness without double-crush!
                 mediump vec3 acA = max(vec3(0.08), vec3(2.51) - 2.43 * rSrgb);
                 mediump vec3 acB = vec3(0.03) - 0.59 * rSrgb;
                 mediump vec3 rLin = (-acB + sqrt(max(vec3(0.0), acB * acB + acA * (0.56 * rSrgb)))) / (2.0 * acA);
-                localReflCol = rLin / max(0.25, u_exposure);
-                mediump float edgeFade = smoothstep(0.0, 0.08, float(baseUV.x)) * smoothstep(1.0, 0.92, float(baseUV.x))
-                                       * smoothstep(0.0, 0.10, float(baseUV.y)) * smoothstep(1.0, 0.90, float(baseUV.y));
+                localReflCol = rLin / max(0.20, u_exposure * 0.78);
+                mediump float edgeFade = smoothstep(0.0, 0.08, float(baseUV.x)) * (1.0 - smoothstep(0.92, 1.0, float(baseUV.x)))
+                                       * smoothstep(0.0, 0.10, float(baseUV.y)) * (1.0 - smoothstep(0.90, 1.0, float(baseUV.y)));
                 mediump float planeMatch = 1.0 - smoothstep(0.45, 1.85, abs(float(v_world_tile.y) - u_reflPlaneY));
                 mediump float pixReflFade = 1.0 - smoothstep(88.0, 138.0, pixDist);
                 localReflHit = edgeFade * planeMatch * pixReflFade * u_reflFade;
@@ -607,57 +643,28 @@ void main() {
             localReflCol = r1.rgb * r1.rgb * (u_shSky * 1.45 + u_sunCol * 0.65);
             localReflHit = clamp((r1.a * 48.0 - 8.0 - v_world_tile.y) * 0.28, 0.0, 1.0);
         }
-    } else if (u_simplePass > 0.5) {
-        wmap = sampleCasc3D(v_world_tile.xz, v_world_tile.w, true);
-    } else if (pixDist < 15.0) {
-        wmap = sampleCasc3D(v_world_tile.xz, v_world_tile.w, false);
-        mediump float layerIdx = ((matId >= 12.5 && matId < 13.5) || (matId > 5.5 && matId < 6.5)) ? 0.0 : clamp(matId, 0.0, 11.0);
+    } else if (u_simplePass <= 0.5 && pixDist < 34.0) {
+        mediump float layerIdx = ((matId >= 12.5 && matId < 13.5) || (matId > 5.5 && matId < 6.5) || (matId > 8.5 && matId < 9.5)) ? 0.0 : clamp(matId, 0.0, 11.0);
         mediump float mipBias = mix(-0.32, -0.14, smoothstep(10.0, 32.0, pixDist));
-        // Optional Flagship Steep Parallax Occlusion Mapping ([POM] toggle -> smooth fade 6.0..12.0m!)
-        mediump float pomFade = (u_pomOn > 0.5) ? (1.0 - smoothstep(6.0, 12.0, pixDist)) : 0.0;
-        if (pomFade > 0.01 && (matId < 1.5 || (matId > 2.6 && matId < 3.5) || (matId > 8.5 && matId < 9.5))) {
-            Ts = normalize(abs(Nm.y) > 0.7 ? cross(Nm, vec3(0.0, 0.0, 1.0)) : cross(vec3(0.0, 1.0, 0.0), Nm));
-            Bs = cross(Nm, Ts);
-            hasTBN = true;
-            mediump vec2 vDirUV = vec2(dot(V, Ts), dot(V, Bs)) / max(dot(V, Nm), 0.30);
-            bool isSnowPom = (matId > 2.6 && matId < 3.5);
-            mediump float pScale = (matId > 8.5 && matId < 9.5) ? 0.095 : (isSnowPom ? 0.048 : 0.072);
-            mediump float effScale = pScale * pomFade;
-            int steps = isSnowPom ? 3 : 4;
-            mediump float layerStep = isSnowPom ? 0.3333 : 0.25;
-            highp vec2 dStep = vDirUV * (effScale * layerStep);
-            highp vec2 curUV = pUV;
-            mediump float curLayer = 0.0;
-            for (int s = 0; s < 4; ++s) {
-                if (s >= steps) break;
-                mediump float h = 1.0 - textureLod(u_pbrArray, vec3(curUV, layerIdx), 0.5).r;
-                if (curLayer >= h) break;
-                curUV -= dStep;
-                curLayer += layerStep;
-            }
-            pUV = curUV;
-            if (!isSnowPom) {
-                mediump vec2 lDirUV = vec2(dot(u_sunDir, Ts), dot(u_sunDir, Bs)) * (effScale * 0.65);
-                mediump float hSelf = 1.0 - textureLod(u_pbrArray, vec3(pUV + lDirUV, layerIdx), 0.5).r;
-                mediump float rawPomSh = clamp(1.0 - max(0.0, curLayer - hSelf) * 2.8, 0.35, 1.0);
-                pomShadow = mix(1.0, rawPomSh, pomFade);
-            }
-            pbr = texture(u_pbrArray, vec3(pUV, layerIdx), mipBias);
-        } else {
-            pbr = texture(u_pbrArray, vec3(pUV, layerIdx), mipBias);
+        // One packed relief sample leaves two lookups for cascade and hero shadow.
+        pbr = texture(u_pbrArray, vec3(pUV, layerIdx), mipBias);
+        if (u_pomOn > 0.5 && (matId < 1.5 || (matId > 2.6 && matId < 3.5) || (matId > 8.5 && matId < 9.5))) {
+            mediump float relief = 1.0 - smoothstep(6.0, 12.0, pixDist);
+            pbr.ba = clamp((pbr.ba - 0.5) * (1.0 + 0.35 * relief) + 0.5, 0.0, 1.0);
+            reliefVis -= relief * max(0.5 - pbr.r, 0.0) * 0.56;
         }
         highp vec4 sc = u_lightVP * vec4(v_world_tile.xyz, 1.0);
         highp vec3 sp = sc.xyz / sc.w * 0.5 + 0.5;
         mediump float shRaw = (sp.x > 0.01 && sp.x < 0.99 && sp.y > 0.01 && sp.y < 0.99 && sp.z < 0.99)
             ? texture(u_heroShadow, sp) : 1.0;
-        mediump float edgeW = smoothstep(0.01, 0.16, min(min(sp.x, 1.0 - sp.x), min(sp.y, 1.0 - sp.y))) * (1.0 - smoothstep(11.5, 15.0, pixDist));
-        heroVis = mix(1.0, shRaw, edgeW * 0.78);
-    } else {
+        mediump float edgeW = smoothstep(0.01, 0.08, min(min(sp.x, 1.0 - sp.x), min(sp.y, 1.0 - sp.y))) * (1.0 - smoothstep(26.0, 34.0, pixDist));
+        heroVis = mix(1.0, shRaw, 0.88);
+        heroMask = edgeW;
+    } else if (u_simplePass <= 0.5) {
         mediump float wave = 0.5 + 0.28 * sin(float(v_world_tile.x) * 0.085 + float(u_lutPhase.x) * 6.28318) * cos(float(v_world_tile.z) * 0.085 + float(u_lutPhase.y) * 6.28318);
         lut = vec4((pixDist < 52.0) ? mix(0.5, wave, smoothstep(15.0, 24.0, pixDist)) : 0.5);
-        wmap = sampleCasc3D(v_world_tile.xz, v_world_tile.w, true);
         if (!(matId > 7.5 && matId < 8.5)) {
-            mediump float layerIdx = ((matId >= 12.5 && matId < 13.5) || (matId > 5.5 && matId < 6.5)) ? 0.0 : clamp(matId, 0.0, 11.0);
+            mediump float layerIdx = ((matId >= 12.5 && matId < 13.5) || (matId > 5.5 && matId < 6.5) || (matId > 8.5 && matId < 9.5)) ? 0.0 : clamp(matId, 0.0, 11.0);
             mediump float mipBias = mix(-0.32, -0.14, smoothstep(10.0, 32.0, pixDist));
             pbr = texture(u_pbrArray, vec3(pUV, layerIdx), mipBias);
         }
@@ -672,23 +679,17 @@ void main() {
     } else if (u_simplePass > 0.5 || pixDist > 52.0 || (matId > 7.5 && matId < 8.5)) {
         N = Nm;
     } else {
-        if (!hasTBN) {
-            Ts = normalize(abs(Nm.y) > 0.7 ? cross(Nm, vec3(0,0,1)) : cross(vec3(0,1,0), Nm));
-            Bs = cross(Nm, Ts);
-        }
-        mediump float nStr = (isWaterMirror > 0.5) ? 0.03 : ((matId > 1.5 && matId < 2.5) ? 1.05 : ((matId > 2.6 && matId < 3.5) ? 0.42 : 0.90));
+        mediump vec3 Ts = normalize(abs(Nm.y) > 0.7 ? cross(Nm, vec3(0,0,1)) : cross(vec3(0,1,0), Nm));
+        mediump vec3 Bs = cross(Nm, Ts);
+        mediump float nStr = (isWaterMirror > 0.5) ? 0.03 : ((matId > 1.5 && matId < 2.5) ? 1.05 : ((matId > 2.6 && matId < 3.5) ? 0.72 : 0.90));
         mediump vec2 nxy = (pbr.ba * 2.0 - 1.0) * nStr;
         N = normalize(Nm + Ts * nxy.x + Bs * nxy.y);
     }
 
-    mediump vec3 H = normalize(V + u_sunDir);
-    mediump float ndl = max(dot(N, u_sunDir), 0.0), ndv = max(dot(N, V), 0.001), ndh = max(dot(N, H), 0.0), vdh = max(dot(V, H), 0.0);
     mediump float wetSign = step(0.0, -v_uv_mat.w);
-    mediump float weight = abs(v_uv_mat.w);
     mediump float isMetal = (matId > 10.5 && matId < 11.5) ? 1.0 : 0.0;
     mediump float isFoliage = ((matId >= 1.8 && matId < 2.5) || (matId >= 7.5 && matId < 8.5)) ? 1.0 : 0.0;
-    mediump float isEmber = (matId > 13.5 && matId < 14.5) ? 1.0 : 0.0;
-    mediump float isBeastEye = 0.0;
+    mediump vec3 localGlow = vec3(0.0);
 
     mediump vec3 albedo = v_col_rough.rgb * mix(0.88, 1.14, pbr.r);
     if (matId < 0.5) {
@@ -707,31 +708,69 @@ void main() {
         // Granite boulder with balanced mossy crevices, pillowy snow-cap, & soft snow-skirt grounding!
         mediump float mossM = clamp((0.42 - pbr.r) * 1.4, 0.0, 0.48) * smoothstep(-0.2, 0.5, Nm.y);
         albedo = mix(albedo, vec3(0.22, 0.29, 0.18), mossM);
-        mediump float rockCap = smoothstep(0.28, 0.70, Nm.y) * smoothstep(0.30, 0.74, pbr.r * 0.6 + weight * 0.55);
-        mediump float skirtSnow = 1.0 - smoothstep(0.02, 0.22, float(v_world_tile.w));
-        albedo = mix(albedo, vec3(0.85, 0.91, 0.98), clamp(max(rockCap * 0.85, skirtSnow * 0.88), 0.0, 0.92));
+        // Only boulders carry a baked cap weight. Keep vertical foundation stones bare.
+        mediump float rockCap = smoothstep(0.22, 0.48, weight + (pbr.r - 0.5) * 0.46);
+        mediump float skirtSnow = 1.0 - smoothstep(0.035, 0.24, float(v_world_tile.w));
+        mediump float cover = max(rockCap, skirtSnow * 0.91);
+        albedo = mix(albedo, vec3(0.83, 0.89, 0.97), cover);
+        N = normalize(mix(N, Nm + vec3(0.0, 0.36, 0.0), cover));
+        // Let snow fill the granite cavities and soften the exposed rock texture.
+        pbr.rg = mix(pbr.rg, vec2(0.85, 0.86), cover);
     } else if (matId > 2.6 && matId < 3.5) {
-        albedo = v_col_rough.rgb * mix(vec3(0.84, 0.89, 0.97), vec3(1.02, 1.01, 1.0), clamp(pbr.r * 1.15, 0.0, 1.0));
+        highp vec2 gXZ = v_world_tile.xz + u_originXZ;
+        albedo = v_col_rough.rgb * mix(vec3(0.54, 0.65, 0.80), vec3(1.18, 1.12, 1.05), pbr.r);
         mediump float scree = clamp((0.80 - Nm.y) * 4.5, 0.0, 0.76) * (0.45 + 0.55 * pbr.r);
         albedo = mix(albedo, vec3(0.24, 0.22, 0.28), scree * (1.0 - wetSign * 0.5));
+        // Continuous sculpted snow trail & dual compressed boot-rut relief from bridge through clearing!
+        mediump float dPath = float(gXZ.x - v_fog_sh.w);
+        if (u_passMode < 0.5 && abs(dPath) < 1.5 && pixDist < 48.0 && wetSign < 0.5) {
+            mediump float fade = smoothstep(0.80, 0.94, Nm.y) * (1.0 - smoothstep(26.0, 48.0, pixDist));
+            mediump float x = abs(dPath) + (pbr.r - 0.5) * 0.085;
+            mediump float rut = x - 0.16;
+            mediump float packedSnow = max(0.0, 1.0 - 10.0 * rut * rut);
+            mediump float bank = max(0.0, 1.0 - 4.0 * (x - 0.88) * (x - 0.88));
+            mediump float slope = (x - 0.88) * bank * 1.25 - rut * packedSnow * min(x * 9.0, 1.35);
+            albedo *= 1.0 + fade * (0.15 * bank - 0.30 * packedSnow);
+            N = normalize(N + vec3(sign(dPath) * slope * fade, 0.0, 0.0));
+        }
     } else if (matId >= 1.8 && matId <= 2.3) {
-        mediump vec3 pineDeep = mix(vec3(0.025, 0.058, 0.030), vec3(0.11, 0.20, 0.10), pbr.r * 0.82 + 0.08);
-        mediump float topSnow = smoothstep(0.18, 0.62, Nm.y) * smoothstep(0.36, 0.78, v_norm_ao.w * 0.52 + weight * 0.42 + pbr.r * 0.26);
-        albedo = mix(pineDeep, vec3(0.86, 0.92, 0.98), topSnow * 0.68);
+        mediump vec3 pineDeep = mix(vec3(0.022, 0.056, 0.030), vec3(0.082, 0.165, 0.072), pbr.r * 0.82 + 0.08);
+        mediump float topSnow = smoothstep(0.24, 0.66, Nm.y) * smoothstep(0.42, 0.82, v_norm_ao.w * 0.52 + weight * 0.42 + pbr.r * 0.26);
+        albedo = mix(pineDeep, vec3(0.88, 0.92, 0.98), topSnow * 0.60);
     } else if (matId >= 7.5 && matId < 8.5) {
-        mediump vec3 distPine = mix(vec3(0.035, 0.075, 0.045), vec3(0.11, 0.17, 0.11), pbr.r * 0.7 + weight * 0.3);
-        mediump float distSnow = smoothstep(0.28, 0.65, weight) * 0.45;
-        albedo = mix(distPine, vec3(0.84, 0.90, 0.96), distSnow);
+        mediump vec3 distPine = mix(vec3(0.024, 0.060, 0.034), vec3(0.080, 0.145, 0.075), pbr.r * 0.7 + weight * 0.3);
+        mediump float distSnow = smoothstep(0.28, 0.65, weight) * 0.48;
+        albedo = mix(distPine, vec3(0.86, 0.91, 0.97), distSnow);
     } else if (matId > 8.5 && matId < 9.5) {
-        // Rugged weathered Nordic rough-sawn timber (clear grain readability in shade on mobile OLED!)
-        mediump float grainT = smoothstep(0.08, 0.78, pbr.r);
-        mediump vec3 rawWood = mix(vec3(0.38, 0.25, 0.15), vec3(0.72, 0.52, 0.32), grainT);
-        mediump float silverAge = smoothstep(0.35, 0.88, Nm.y) * smoothstep(0.28, 0.78, 0.35 + pbr.r * 0.65);
-        albedo = mix(rawWood, vec3(0.54, 0.51, 0.48), silverAge * 0.48);
+        // Rugged weathered Nordic rough-sawn pine/spruce timber + stacked log curvature & chinking grooves!
+        mediump float grainT = smoothstep(0.06, 0.82, pbr.r);
+        mediump vec3 rawWood = mix(vec3(0.14, 0.11, 0.09), vec3(0.42, 0.36, 0.29), grainT);
+        mediump float silverAge = smoothstep(0.28, 0.85, Nm.y) * smoothstep(0.24, 0.78, 0.35 + pbr.r * 0.65);
+        albedo = mix(rawWood, vec3(0.50, 0.49, 0.46), silverAge * 0.55);
+        mediump float fiberN = sin(float(v_uv_mat.x) * 42.0 + pbr.r * 6.0) * 0.10;
+        N = normalize(N + vec3(0.0, fiberN, 0.0));
         mediump float dampBase = 1.0 - smoothstep(0.0, 0.90, float(v_world_tile.w));
         albedo *= mix(1.0, 0.84, dampBase * 0.50);
         mediump float plankDust = smoothstep(0.76, 0.96, Nm.y) * smoothstep(0.45, 0.80, pbr.r) * (1.0 - dampBase);
-        albedo = mix(albedo, vec3(0.80, 0.86, 0.94), plankDust * 0.24);
+        albedo = mix(albedo, vec3(0.84, 0.89, 0.96), plankDust * 0.30);
+        if (abs(Nm.y) < 0.35 && float(v_world_tile.w) > 0.26 && float(v_world_tile.w) < 2.85 && weight > 0.24 && weight < 0.33) {
+            mediump vec2 wall = v_uv_mat.xy;
+            mediump float course = (wall.y + 1.33) * 3.57143;
+            mediump float logArc = fract(course) * 2.0 - 1.0;
+            mediump float seam = smoothstep(0.81, 0.99, abs(logArc) + (pbr.r - 0.5) * 0.16);
+            mediump float tone = fract(floor(course) * 0.618);
+            albedo *= vec3(0.78, 0.96, 1.08) * (0.80 + 0.32 * tone);
+            N = normalize(N + vec3(0.0, logArc * 0.88, 0.0));
+            albedo *= mix(1.0 - 0.22 * logArc * logArc, 0.16, seam);
+
+            // Short-range diffuse spill around the recess and the entry lantern.
+            mediump vec2 edge = max(abs(wall) - vec2(0.74, 0.54), 0.0);
+            mediump float spill = max(0.0, 1.0 - 4.8 * dot(edge, edge));
+            mediump vec2 lamp = wall - vec2(-0.87, 0.09);
+            mediump float lampFalloff = max(0.0, 1.0 - dot(lamp, lamp)) * step(0.30, weight);
+            localGlow = albedo * (vec3(0.185, 0.190, 0.205) * (0.88 + 0.58 * logArc)
+                        + vec3(1.0, 0.45, 0.14) * (0.46 * spill * spill + 1.45 * lampFalloff * lampFalloff));
+        }
     } else if (matId > 9.5 && matId < 10.5) {
         // Realistic Caribou / Stag winter coat: silky directional hair strands + soft guard-hair tonal breakup (0 extra taps!)
         mediump float part = float(v_uv_mat.w);
@@ -743,6 +782,19 @@ void main() {
         mediump vec3 ivoryRuff = mix(vec3(0.76, 0.73, 0.67), vec3(0.92, 0.90, 0.85), smoothstep(0.68, 0.96, part));
         albedo = mix(darkHoof, coatBase, smoothstep(-0.45, 0.05, part));
         albedo = mix(albedo, ivoryRuff, smoothstep(0.52, 0.85, part));
+        if (pixDist < 36.0 && furMask > 0.05) {
+            mediump float furFade = (1.0 - smoothstep(14.0, 36.0, pixDist)) * furMask;
+            mediump float furStrand = sin(float(v_uv_mat.x) * 64.0 + sin(float(v_uv_mat.y) * 16.0) * 1.4) * 0.5
+                                    + sin(float(v_uv_mat.x) * 128.0 - float(v_uv_mat.y) * 24.0) * 0.35;
+            mediump float furClump = sin(float(v_uv_mat.x) * 20.0 + float(v_uv_mat.y) * 10.0) * 0.5 + 0.5;
+            mediump vec3 furTang = normalize(cross(abs(N.y) < 0.85 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), N));
+            N = normalize(N + furTang * (furStrand * 0.18 * furFade) + vec3(0.0, (furClump - 0.5) * 0.11 * furFade, 0.0));
+            albedo *= (1.0 + (furStrand * 0.07 + (furClump - 0.5) * 0.08) * furFade);
+        }
+        mediump float isEyeOrNose = 1.0 - smoothstep(-0.85, -0.58, part);
+        albedo = mix(albedo, vec3(0.015, 0.015, 0.018), isEyeOrNose);
+        mediump float hoofSnow = (1.0 - smoothstep(0.03, 0.24, float(v_world_tile.w))) * smoothstep(0.25, 0.75, pbr.r) * (1.0 - isEyeOrNose);
+        albedo = mix(albedo, vec3(0.84, 0.89, 0.96), hoofSnow * 0.58);
     } else if (matId > 5.5 && matId < 6.5) {
         // Sinister Wendigo: Matted winter pelt fibers -> necrotic skin -> dried gore -> bleached stag skull/fangs -> glowing pinpoint eyes!
         mediump float part = clamp(float(v_uv_mat.w) * 0.5 + 0.5, 0.0, 1.0);
@@ -757,49 +809,46 @@ void main() {
         albedo = mix(pitchFur, ashSkin, smoothstep(0.14, 0.34, part));
         albedo = mix(albedo, driedRot, smoothstep(0.42, 0.54, part) * (1.0 - smoothstep(0.58, 0.70, part)));
         albedo = mix(albedo, stagBone, smoothstep(0.62, 0.86, part));
-        isBeastEye = smoothstep(0.955, 0.990, part);
+        mediump float isBeastEye = smoothstep(0.955, 0.990, part);
+        localGlow = isBeastEye * vec3(4.4, 0.42, 0.08) * (0.82 + 0.18 * sin(u_time * 13.0));
         albedo = mix(albedo, vec3(1.0, 0.24, 0.06), isBeastEye);
-    } else if (isBeastEye < -1.0) {
-        // placeholder keep
     } else if (isWaterMirror > 0.5) {
-        // Frozen Winter River Ice Highway + Translucent Pond + Cracked Thin-Ice Hazard Pockets!
+        // Dark Reflective Mirror Pond & River Channel with Shoreline Shelf-Ice Meniscus!
         highp vec2 gXZ = v_world_tile.xz + u_originXZ;
         bool isRiver = float(v_world_tile.y) < 5.2;
+        mediump float depthM = weight;
+        mediump vec3 beerCol = mix(vec3(0.021, 0.039, 0.052), vec3(0.006, 0.012, 0.018), smoothstep(0.04, 0.55, depthM));
         if (isRiver && u_coldSnap.w > 0.15) {
-            highp float czR = -27.5 + 12.5 * sin(gXZ.x * 0.022 + 0.35) + 5.2 * sin(gXZ.x * 0.058 - 1.15);
-            highp float hwR = 6.4 + 1.4 * sin(gXZ.x * 0.041 + 0.9);
-            highp float dRel = (gXZ.y - czR) / max(1.0, hwR);
+            // River UV.y already contains signed cross-channel position times 2.2.
+            mediump float dRel = v_uv_mat.y * (1.0 / 2.2) + (waveH - 0.5) * 0.15;
             mediump float bridgeSafe = smoothstep(5.0, 7.0, abs(float(gXZ.x)));
-            mediump float rawThin = (sin(float(gXZ.x) * 0.135 + 0.7) * cos(float(dRel) * 1.45) + 0.32 * sin(float(gXZ.x) * 0.31 - 1.2) - 0.38) / 0.55;
-            mediump float thinIce = clamp(rawThin, 0.0, 1.0) * bridgeSafe;
-            mediump float crack = smoothstep(0.62, 0.92, abs(waveH * 2.0 - 1.0));
-            mediump vec3 thickIceCol = mix(vec3(0.54, 0.68, 0.78), vec3(0.84, 0.91, 0.96), smoothstep(0.35, 0.85, waveH));
-            mediump vec3 hazardSlush = mix(vec3(0.025, 0.065, 0.095), vec3(0.45, 0.68, 0.82), crack * 0.65);
-            albedo = mix(thickIceCol, hazardSlush, smoothstep(0.38, 0.82, thinIce));
-            albedo = mix(albedo, vec3(0.86, 0.92, 0.98), waterRimIce * 0.82);
-            waterRimIce = max(waterRimIce, (1.0 - thinIce) * 0.65 + crack * thinIce * 0.45);
+            mediump float bankShelf = smoothstep(0.56, 0.92, abs(float(dRel))) * bridgeSafe;
+            mediump float crack = smoothstep(0.60, 0.90, abs(waveH * 2.0 - 1.0));
+            mediump vec3 shelfIce = mix(vec3(0.58, 0.72, 0.82), vec3(0.86, 0.92, 0.98), smoothstep(0.35, 0.82, waveH));
+            albedo = mix(beerCol, shelfIce, clamp(bankShelf * (0.65 + 0.35 * waveH) + crack * bankShelf * 0.35, 0.0, 1.0));
+            waterRimIce = max(waterRimIce, bankShelf * 0.82);
         } else {
-            mediump float depthM = weight;
-            mediump vec3 beerCol = mix(vec3(0.11, 0.26, 0.28), vec3(0.025, 0.075, 0.105), smoothstep(0.04, 0.65, depthM));
-            albedo = mix(beerCol, vec3(0.76, 0.85, 0.94), waterRimIce * 0.72);
+            albedo = mix(beerCol, vec3(0.78, 0.86, 0.94), waterRimIce * 0.68);
         }
-    } else if (isEmber > 0.5) {
-        albedo = vec3(0.96, 0.36, 0.05);
+
     }
 
     mediump float wetAmount = wetSign * u_weatherVec.y;
     albedo *= mix(1.0, 0.62, wetAmount);
     mediump float matRough = (isFoliage > 0.5) ? 0.86
         : ((isWaterMirror > 0.5) ? ((float(v_world_tile.y) < 5.2 && u_coldSnap.w > 0.15) ? 0.30 : 0.07)
-        : ((matId > 8.5 && matId < 9.5) ? clamp(0.74 + (1.0 - pbr.r) * 0.22, 0.72, 0.94)
-        : mix(v_col_rough.a, pbr.g, 0.60)));
+        : ((matId > 8.5 && matId < 9.5) ? clamp(0.84 + (1.0 - pbr.r) * 0.14, 0.82, 0.96)
+        : ((matId > 9.5 && matId < 10.5 && float(v_uv_mat.w) < -0.58) ? 0.12
+        : mix(v_col_rough.a, pbr.g, 0.60))));
     matRough = mix(matRough, max(matRough, 0.26), smoothstep(22.0, 75.0, pixDist));
     mediump float specBlend = (u_simplePass < 0.5) ? ((isWaterMirror > 0.5) ? 1.0 : (1.0 - smoothstep(20.0, 34.0, pixDist))) : 0.0;
+    // Evaluate lighting after the trail and log courses perturb N.
+    mediump vec3 H = normalize(V + u_sunDir);
+    mediump float ndl = max(dot(N, u_sunDir), 0.0), ndv = max(dot(N, V), 0.001), ndh = max(dot(N, H), 0.0), vdh = max(dot(V, H), 0.0);
     mediump vec3 directDiff = vec3(0.0);
     mediump vec3 directSpec = vec3(0.0);
     mediump vec3 giDiff = vec3(0.0);
     mediump vec3 giSpec = vec3(0.0);
-    mediump vec3 localGlow = vec3(0.0);
 
     mediump float isCreatureMat = ((matId > 9.5 && matId < 10.5) || (matId > 5.5 && matId < 6.5)) ? 1.0 : 0.0;
     mediump float cavAO = (matId > 2.6 && matId < 3.5) ? clamp(0.75 + 0.25 * pbr.r, 0.72, 1.0)
@@ -815,7 +864,8 @@ void main() {
     mediump float totalAO = (isWaterMirror > 0.5) ? 1.0 : (v_norm_ao.w * cavAO * treeBaseMask);
     mediump float stormCloud = clamp((u_weatherVec.x - 0.35) / 0.65, 0.0, 1.0);
     mediump float cloudDapple = (u_simplePass > 0.5) ? 1.0 : mix(1.0, smoothstep(0.22, 0.78, lut.r), stormCloud * 0.55);
-    mediump float sunVis = crispSun * heroVis * cloudDapple * pomShadow * mix(clamp(2.0 * ndl + cavAO - 1.0, 0.0, 1.0), 0.68 + 0.32 * pbr.r, isFoliage);
+    mediump float baseShadow = mix(crispSun, heroVis, heroMask);
+    mediump float sunVis = baseShadow * cloudDapple * reliefVis * mix(clamp(2.0 * ndl + cavAO - 1.0, 0.0, 1.0), 0.68 + 0.32 * pbr.r, isFoliage);
 
     mediump float isFurMat = ((matId > 9.5 && matId < 10.5 && float(v_uv_mat.w) < 0.82) || (matId > 5.5 && matId < 6.5 && float(v_uv_mat.w) < -0.15)) ? 1.0 : 0.0;
     mediump float foliOcc = mix(1.0, mix(0.20, 1.0, v_norm_ao.w), isFoliage);
@@ -836,9 +886,10 @@ void main() {
     if (u_simplePass < 0.5 && (isFoliage > 0.5 || matId < 0.5 || (matId > 9.5 && matId < 10.5) || (matId > 5.5 && matId < 6.5))) {
         mediump float sunGraz = smoothstep(-0.22, 0.52, dot(u_sunDir, V * -0.40 + N * 0.72));
         mediump float distFade = 1.0 - smoothstep(70.0, 148.0, pixDist);
-        mediump vec3 rimCol = u_sunCol * (sunGraz * (0.28 + 0.72 * crispSun)) + u_shSky * (matId > 5.5 && matId < 6.5 ? 0.65 : 0.34);
+        mediump float furBack = pow(max(dot(-V, u_sunDir), 0.0), 2.0);
+        mediump vec3 rimCol = u_sunCol * ((sunGraz + isFurMat * furBack * 0.55) * (0.28 + 0.72 * crispSun)) + u_shSky * (matId > 5.5 && matId < 6.5 ? 0.65 : 0.34);
         mediump float furGraz = mix(omndv3, omndv * omndv, isFurMat);
-        mediump float rimStrength = (isFoliage > 0.5) ? 0.36 : ((matId > 5.5 && matId < 6.5) ? 0.42 : ((matId < 0.5) ? 0.16 : 0.34));
+        mediump float rimStrength = (isFoliage > 0.5) ? 0.36 : ((matId > 5.5 && matId < 6.5) ? 0.44 : ((matId < 0.5) ? 0.16 : 0.44));
         frostRim = rimStrength * furGraz * max(0.32, v_norm_ao.w) * distFade * rimCol;
     }
 
@@ -848,7 +899,12 @@ void main() {
     if (specBlend > 0.01) {
         mediump vec3 F = mix(vec3(mix(0.04, 0.02, isWaterMirror)), albedo, isMetal);
         bool wantSpec = (matRough < 0.78 || isWaterMirror > 0.5 || wetAmount > 0.1 || isMetal > 0.5);
-        if (wantSpec) {
+        if (isSnowMat > 0.5 && wetAmount < 0.1) {
+            // Dry snow has a broad lobe. Keep the expensive environment path for wet surfaces.
+            mediump float h2 = ndh * ndh;
+            mediump float h8 = h2 * h2; h8 *= h8;
+            directSpec = u_sunCol * (0.026 * h8 * sunVis * specBlend);
+        } else if (wantSpec) {
             mediump float specAA = min(0.26, dot(dFdx(Nm), dFdx(Nm)) + dot(dFdy(Nm), dFdy(Nm)));
             mediump float rough = clamp(sqrt(matRough * matRough * mix(1.0, 0.14, wetAmount) + specAA), isWaterMirror > 0.5 ? 0.06 : 0.09, 0.96);
             mediump float omv = 1.0 - vdh, omv2 = omv * omv;
@@ -862,8 +918,16 @@ void main() {
             mediump vec3 R = mix(reflect(-V, N), N, a);
             mediump vec3 envSky = evalSkyForestIBL(R, a2) * (totalAO * nightCanopy);
             if (isWaterMirror > 0.5 && localReflHit > 0.01) envSky = mix(envSky, localReflCol, localReflHit * 0.94);
-            mediump vec3 waterF = isWaterMirror > 0.5 ? clamp(F * 2.2 + 0.16, 0.18, 1.0) : F;
-            giSpec = (envSky * waterF * (1.0 - rough * 0.4) + (isWaterMirror > 0.5 ? u_sunCol * (waveGlint * 0.85) : vec3(0.0))) * specBlend;
+            mediump vec3 waterF = isWaterMirror > 0.5 ? min(F * vec3(0.48, 0.60, 0.73) + 0.015, vec3(0.58)) : F;
+            giSpec = (envSky * waterF * (1.0 - rough * 0.35) + (isWaterMirror > 0.5 ? u_sunCol * (waveGlint * 0.92) : vec3(0.0))) * specBlend;
+        }
+        if (isSnowMat > 0.5 && pixDist < 20.0) {
+            highp vec2 spXZ = (v_world_tile.xz + u_originXZ) * 58.0;
+            highp vec2 cell = fract(floor(spXZ) * vec2(0.1031, 0.11369));
+            mediump vec2 delta = fract(spXZ) - 0.5;
+            mediump float spark = fract(52.9829 * fract(dot(cell, vec2(7.13, 3.71))));
+            mediump float glint = smoothstep(0.968, 1.0, spark) * max(0.0, 1.0 - dot(delta, delta) * 19.0);
+            directSpec += u_sunCol * (glint * 0.38 * ndh * ndh * sunVis * (1.0 - pixDist * 0.05));
         }
 
         mediump vec3 kD = mix(vec3(0.305), (vec3(1.0) - F) * 0.31831, specBlend) * (1.0 - isMetal);
@@ -893,16 +957,28 @@ void main() {
         giDiff = albedo * (1.0 - isMetal) * (skyGI + bounceGI);
     }
 
-    mediump float glowPulse = isEmber * (0.85 + 0.15 * sin(u_time * 9.0 + float(v_world_tile.x) * 5.0));
-    mediump vec3 eyeGlow = isBeastEye * vec3(4.4, 0.42, 0.08) * (0.82 + 0.18 * sin(u_time * 13.0));
-    mediump vec3 col = (directDiff + directSpec + giDiff + giSpec + localGlow + glowPulse * vec3(2.85, 0.96, 0.16) + eyeGlow) * u_exposure;
+    mediump vec3 col = (directDiff + directSpec + giDiff + giSpec + localGlow) * u_exposure;
     mediump float fDist = smoothstep(u_weatherVec.z, u_weatherVec.w, pixDist);
-    mediump float nearMist = smoothstep(13.0, 68.0, pixDist) * 0.14 * clamp(1.0 - max(0.0, float(v_world_tile.y) - 6.0) * 0.028, 0.25, 1.0);
+    mediump float nearMist = smoothstep(10.0, 55.0, pixDist) * 0.24 * clamp(1.0 - max(0.0, float(v_world_tile.y) - 6.0) * 0.028, 0.25, 1.0);
     mediump float vMist = clamp((4.5 - float(v_world_tile.y)) * 0.08, 0.0, 0.45) * smoothstep(18.0, 62.0, pixDist);
-    col = mix(col, v_fog_sh.rgb * u_exposure, clamp(1.0 - (1.0 - fDist) * (1.0 - max(nearMist, vMist * 0.38)), 0.0, 1.0));
+    if (u_weatherVec.z < 4.0) {
+        // Low fog scatters skylight. Keep the near fire and windows warm.
+        mediump vec3 air = u_shSky * 0.72 + vec3(0.012, 0.020, 0.033);
+        // Integrate a soft light core along the visible camera segment in fog.
+        if (u_cellLightCount > 0 && u_simplePass < 0.5) {
+            highp vec3 toFire = u_cellLightsPos[0].xyz - u_camPos;
+            mediump float along = clamp(-dot(toFire, V), 0.0, pixDist);
+            highp vec3 offset = toFire + V * along;
+            mediump float scatter = max(0.0, 1.0 - 0.36 * dot(offset, offset));
+            col += u_cellLightsCol[0].rgb * (0.061 * scatter * scatter * u_exposure);
+        }
+        col = mix(col, air * u_exposure, max(fDist, 0.23 * smoothstep(0.0, 19.0, pixDist)));
+    } else col = mix(col, v_fog_sh.rgb * u_exposure, clamp(1.0 - (1.0 - fDist) * (1.0 - max(nearMist, vMist * 0.38)), 0.0, 1.0));
+    col *= 0.78;
     col = (col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14);
+    col = sqrt(max(col, 0.0));
     mediump float outA = (isWaterMirror > 0.5)
-        ? clamp(smoothstep(0.015, 0.10, weight) * (0.24 + smoothstep(0.04, 0.80, weight) * 0.62 + (1.0 - ndv) * 0.45 + waterRimIce * 0.52 + fDist), 0.0, 1.0)
+        ? clamp(smoothstep(0.015, 0.10, weight) * (0.84 + (1.0 - ndv) * 0.15 + waterRimIce * 0.25 + fDist), 0.0, 1.0)
         : 1.0;
     fragColor = vec4(max(col + (ign - 0.5) * 0.0055, 0.0), outA);
 }
@@ -926,6 +1002,7 @@ uniform highp vec4 u_casc0;
 uniform mediump float u_cascSlot0;
 uniform mediump float u_exposure;
 uniform mediump float u_lodScale;
+uniform mediump vec2 u_fogRange;
 uniform mediump sampler2D      u_twigCutoutTex; // Tap 1: Frosted Pine Sprig RGB + SDF Alpha!
 uniform mediump sampler2DArray u_casc3d;        // Tap 2: CASCADED_3D Colored GI + SunVis
 uniform mediump sampler2DArray u_pbrArray;      // Unused (kept <=2 taps!)
@@ -934,37 +1011,30 @@ layout(location = 0) out mediump vec4 fragColor;
 
 void main() {
     mediump vec4 tw = texture(u_twigCutoutTex, v_uv_mat.xy);
-    mediump vec3 camDelta = u_camPos - v_world_tile.xyz;
-    mediump float invD = inversesqrt(max(dot(camDelta, camDelta), 0.0001));
-    mediump vec3 V = camDelta * invD;
-    mediump float dist = dot(camDelta, V);
-    mediump float cutoff = mix(0.48, 0.30, smoothstep(4.0, 17.5 * u_lodScale, dist));
+    mediump float dist = length(u_camPos - v_world_tile.xyz);
+    mediump float cutoff = mix(0.48, 0.29, smoothstep(6.0, 24.0 * u_lodScale, dist));
+    // Only the distant trunk has the low weight tag. Its bark is solid.
+    if (abs(v_uv_mat.z - 8.0) < 0.5 && v_uv_mat.w < 0.10)
+        tw = vec4(0.25, 0.0, 0.0, 1.0);
     if (tw.a < cutoff) discard;
 
     highp vec2 r0 = clamp(((v_world_tile.xz - u_casc0.xy) * u_casc0.zw) * 0.5, vec2(0.002), vec2(0.498));
     mediump vec4 wmap = textureLod(u_casc3d, vec3(r0, 1.0 + u_cascSlot0), 0.0);
 
-    mediump vec3 N = normalize(v_norm_ao.xyz);
-    mediump float ndl = max(dot(N, u_sunDir), 0.0);
-    mediump float ndv = max(dot(N, V), 0.001);
-    mediump float bl = max(dot(-V, u_sunDir), 0.0);
-
-    mediump float twigAO = v_norm_ao.w * clamp(0.46 + 0.85 * tw.r, 0.34, 1.0);
-    mediump vec3 green = mix(vec3(0.025, 0.058, 0.030), vec3(0.095, 0.175, 0.088), tw.r);
-    mediump vec3 alb = mix(green, vec3(0.84, 0.90, 0.96), tw.g * 0.56 * smoothstep(0.28, 0.82, v_norm_ao.w));
-    mediump float twSun = smoothstep(0.04, 0.96, wmap.a);
-    mediump float isNight = clamp(1.0 - (u_shSky.r + u_shSky.g + u_shSky.b) * 1.15, 0.0, 1.0);
-    mediump float nightCanopy = mix(1.0, 0.28 + 0.72 * twSun, isNight * 0.75);
-    mediump vec3 directWrap = u_sunCol * (0.31831 * (ndl * 0.62 + 0.24) * mix(0.20, 1.0, v_norm_ao.w) * twSun);
-    mediump vec3 skyGI = u_shSky * (0.85 * twigAO * nightCanopy) + wmap.rgb * (0.72 * twigAO);
-    mediump float omndv = 1.0 - ndv;
-    mediump vec3 frostRim = (omndv * omndv * omndv) * smoothstep(-0.05, 0.45, dot(u_sunDir, V * -0.35 + N * 0.75)) * (u_sunCol * 0.24) * (twSun * v_norm_ao.w);
-    mediump vec3 sss = vec3(0.48, 0.38, 0.22) * u_sunCol * ((bl * bl * bl) * tw.b * twSun * twigAO * 0.16);
-    mediump vec3 col = (alb * (directWrap + skyGI) + sss + frostRim) * u_exposure;
-    mediump float fDist = smoothstep(68.0, 345.0, dist);
-    mediump float nearMist = smoothstep(13.0, 68.0, dist) * 0.14;
-    col = mix(col, v_fog_sh.rgb * u_exposure, max(fDist, nearMist));
-    fragColor = vec4((col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14), 1.0);
+    mediump float ao = v_norm_ao.w * (0.38 + 0.62 * tw.r);
+    mediump float sun = smoothstep(0.04, 0.96, wmap.a);
+    mediump float wrap = max(dot(v_norm_ao.xyz, u_sunDir), 0.0) * 0.58 + 0.20;
+    mediump float snow = smoothstep(0.18, 0.61, tw.g) * smoothstep(0.16, 0.68, v_norm_ao.w);
+    mediump vec3 needles = mix(vec3(0.019,0.046,0.038), vec3(0.078,0.135,0.090), tw.r);
+    mediump vec3 alb = mix(needles, vec3(0.86,0.91,0.98), snow);
+    mediump vec3 indirect = u_shSky * 0.84 + vec3(wmap.rg,wmap.g) * 0.62;
+    mediump vec3 col = alb * (indirect * ao + u_sunCol * (0.31831 * wrap * sun * v_norm_ao.w));
+    mediump float haze = max(smoothstep(u_fogRange.x, u_fogRange.y, dist), smoothstep(10.0,55.0,dist)*0.24);
+    mediump vec3 air = u_fogRange.x < 4.0 ? u_shSky * 0.72 + vec3(0.012,0.020,0.033) : v_fog_sh.rgb;
+    col = mix(col, air, haze) * u_exposure;
+    col *= 0.78;
+    col = (col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14);
+    fragColor = vec4(sqrt(max(col, 0.0)), 1.0);
 }
 )";
 
@@ -994,7 +1064,8 @@ void main() {
         float fallAng = float(ram.x >> 8u) * (1.70 / 255.0);
         float c = cos(pY), s = sin(pY);
         float mf = float(a_mat_flags.x);
-        vec3 lp = (mf > 16.5) ? (a_pos_ao.xyz * pH) : ((mf < 1.5 || mf > 8.5) ? (a_pos_ao.xyz * (pC > 0.05 ? pC : 1.0)) : vec3(a_pos_ao.x * pC * 11.2, a_pos_ao.y * pH, a_pos_ao.z * pC * 11.2));
+        bool is_crown = (abs(mf - 2.0) < 0.5 || abs(mf - 8.0) < 0.5 || abs(mf - 16.0) < 0.5);
+        vec3 lp = (mf > 16.5) ? (a_pos_ao.xyz * pH) : (is_crown ? vec3(a_pos_ao.x * pC * 11.2, a_pos_ao.y * pH, a_pos_ao.z * pC * 11.2) : (a_pos_ao.xyz * (pC > 0.05 ? pC : 1.0)));
         if (fallAng > 0.005) {
             float cf = cos(fallAng), sf = sin(fallAng);
             lp = vec3(lp.x, lp.y * cf - lp.z * sf, lp.y * sf + lp.z * cf);
@@ -1038,6 +1109,39 @@ float sampleFootTerrainY(vec2 globXZ) {
     return mix(mix(h00, h10, f.x), mix(h01, h11, f.x), f.y);
 }
 
+// Match the terrain grid, including the odd edge vertices stitched to the next ring.
+float footCorner(vec2 center, vec2 axis, vec2 ij, float outer) {
+    vec2 p = center + axis * ij;
+    if (max(ij.x, ij.y) == outer && mod(ij.x + ij.y, 2.0) > 0.5) {
+        vec2 offset = ij.x == outer ? vec2(0.0, axis.y) : vec2(axis.x, 0.0);
+        return 0.5 * (sampleFootTerrainY(p - offset) + sampleFootTerrainY(p + offset));
+    }
+    return sampleFootTerrainY(p);
+}
+float footprintSurface(vec2 relXZ) {
+    vec2 snap = floor(u_camPos.xz / 16.0) * 16.0;
+    vec2 local = relXZ - snap;
+    float radius = max(abs(local.x), abs(local.y));
+    if (radius >= 48.0) return sampleFootTerrainY(u_originXZ + relXZ);
+    float spacing = radius < 16.0 ? 1.0 : 2.0;
+    float outer = radius < 16.0 ? 16.0 : 24.0;
+    vec2 axis = mix(vec2(-spacing), vec2(spacing), step(vec2(0.0), local));
+    vec2 q = abs(local) / spacing;
+    vec2 f = fract(q);
+    vec2 corner = floor(q);
+    float dir = 1.0;
+    if (f.x + f.y > 1.0) {
+        corner += 1.0;
+        f = 1.0 - f;
+        dir = -1.0;
+    }
+    vec2 center = u_originXZ + snap;
+    float a = footCorner(center, axis, corner, outer);
+    float b = footCorner(center, axis, corner + vec2(dir, 0.0), outer);
+    float c = footCorner(center, axis, corner + vec2(0.0, dir), outer);
+    return a + f.x * (b - a) + f.y * (c - a);
+}
+
 void main() {
     if (u_decalMode > 0.5) {
         v_local = a_pos_ao.xz;
@@ -1049,7 +1153,7 @@ void main() {
         float rx = lx * c - lz * s;
         float rz = lx * s + lz * c;
         vec2 relXZ = a_inst.xy + vec2(rx, rz);
-        float wy = sampleFootTerrainY(u_originXZ + relXZ) + mix(0.024, 0.032, isBeast);
+        float wy = footprintSurface(relXZ) + mix(0.024, 0.032, isBeast);
         vec3 wp = vec3(relXZ.x, wy, relXZ.y);
         float side = (a_inst.w >= 0.0 ? 1.0 : -1.0) * (isBeast > 0.5 ? 2.0 : 1.0);
         float life = clamp(abs(a_inst.w) - 2.0 * isBeast, 0.0, 1.0);
@@ -1092,23 +1196,26 @@ void main() {
             mask = smoothstep(0.14, -0.05, beastD);
             cavity = smoothstep(-0.01, -0.28, beastD);
         } else {
-            mediump float archW = mix(0.56, 0.36, exp(-pow((q.y - 0.14) * 2.8, 2.0)));
+            mediump float arch = q.y - 0.14;
+            mediump float archW = 0.54 - 0.14 * max(0.0, 1.0 - 5.6 * arch * arch);
             mediump float soleD = length(max(abs(vec2(q.x / archW, q.y)) - vec2(0.42, 0.52), 0.0)) - 0.42;
-            mask = smoothstep(0.16, -0.05, soleD);
-            cavity = smoothstep(-0.01, -0.34, soleD);
+            mask = 1.0 - smoothstep(-0.12, 0.26, soleD);
+            cavity = 1.0 - smoothstep(-0.29, 0.04, soleD);
         }
         if (mask < 0.02) discard;
         mediump float c = cos(v_info.x), s = sin(v_info.x);
         mediump vec2 sunLoc = vec2(u_sunDir.x * c + u_sunDir.z * s, -u_sunDir.x * s + u_sunDir.z * c);
         mediump vec2 gN = normalize(vec2(q.x * 1.5, q.y) + vec2(0.0001));
         mediump float rimSun = clamp(dot(gN, -sunLoc) * 0.65 + 0.35, 0.0, 1.0);
-        mediump float tread = 0.84 + 0.16 * sin(q.y * 22.0);
+        mediump float tread = 0.97 + 0.22 * sin(q.y * 28.0 + abs(q.x) * 8.0);
         mediump vec3 deepBoot = (u_shSky * (isBeast ? 0.24 : 0.42) + u_sunCol * 0.06) * tread;
         if (isBeast) deepBoot = mix(deepBoot, vec3(0.22, 0.03, 0.03), cavity * 0.45);
         mediump vec3 rimSnow = mix(u_shSky * (isBeast ? 0.58 : 0.72), u_sunCol * 0.38 + u_shSky * 0.55, rimSun);
+        // Human prints blend into the existing snow instead of a saturated sun outline.
+        if (!isBeast) rimSnow = mix(deepBoot, vec3(0.84, 0.89, 0.96), 0.13 + 0.40 * rimSun);
         mediump vec3 col = mix(rimSnow, deepBoot, cavity);
-        mediump float distFade = smoothstep(88.0, 54.0, v_info.w);
-        fragColor = vec4(col, mask * v_info.z * distFade * (isBeast ? 0.92 : 0.76));
+        mediump float distFade = (1.0 - smoothstep(54.0, 88.0, v_info.w));
+        fragColor = vec4(col, mask * v_info.z * distFade * (isBeast ? 0.92 : 0.52));
     } else {
         mediump float r2 = dot(v_local, v_local);
         mediump float sh = mix(0.32, 1.0, smoothstep(0.04, 0.70, r2));
@@ -1160,7 +1267,7 @@ void main() {
         mediump float n1 = texture(u_noiseLut, fract(domeUV * 0.11 + u_windOffset)).r;
         mediump float n2 = texture(u_noiseLut, fract(domeUV * 0.28 - u_windOffset * 1.4)).a;
         mediump float nMix = clamp((n1 * 0.64 + n2 * 0.36 - 0.26) / 0.44, 0.0, 1.0);
-        mediump float cThr = mix(0.84, 0.16, clamp(u_cloudCover, 0.0, 1.0));
+        mediump float cThr = mix(0.66, 0.16, clamp(u_cloudCover, 0.0, 1.0));
         mediump float cDens = smoothstep(cThr - 0.10, cThr + 0.09, nMix);
         mediump float sunR1 = max(dot(dir, u_sunDir), 0.0);
         mediump float sr2 = sunR1 * sunR1;
@@ -1186,13 +1293,15 @@ void main() {
         }
         sky = mix(sky, cloudLit, cDens * smoothstep(0.004, 0.08, dir.y));
     }
-    sky *= u_exposure;
+    // Retain a cool, dim cloud ceiling when sunlight fades.
+    sky = mix(min(sky, u_shSky * 1.15 + vec3(0.021,0.045,0.078)), sky, smoothstep(0.02,0.45,u_sunCol.r));
+    sky *= (u_exposure * 0.78);
     sky = (sky * (2.51 * sky + 0.03)) / (sky * (2.43 * sky + 0.59) + 0.14);
-    fragColor = vec4(sky, 1.0);
+    fragColor = vec4(sqrt(max(sky, 0.0)), 1.0);
 }
 )";
 
-// Unified 1-Draw Procedural Particles: Cold Breath Mist [0..17], Campfire Flames+Sparks [18..81], Water Splashes [82..129], Snow/Rain [130..387]
+// Unified 1-Draw Procedural Particles: Cold Breath Mist [0..17], Fire [18..81], Chimney [130..153], Water Splashes [82..129], Snow/Rain [154..411]
 inline constexpr const char* kVS_Weather = R"(#version 300 es
 precision highp float;
 uniform mat4 u_viewProj;
@@ -1230,23 +1339,55 @@ void main() {
         float exh = cycle / 0.58;
         if (u_coldAmt < 0.05 || exh > 1.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); v_tint_blend = vec4(0.0); return; }
         vec3 upVec = normalize(cross(u_camRight, u_camFwd));
-        float spx = (hsh(p * 11 + 1) - 0.5) * (0.06 + exh * 0.24);
-        float spy = (hsh(p * 11 + 2) - 0.5) * (0.04 + exh * 0.14);
+        float spx = (hsh(p * 11 + 1) - 0.5) * (0.03 + exh * 0.14);
+        float spy = (hsh(p * 11 + 2) - 0.5) * (0.02 + exh * 0.08);
         vec3 center = u_camPos + u_camFwd * (0.42 + exh * 0.92 + hsh(p * 11) * 0.14)
                                + u_camRight * (0.03 + spx + sin(u_time * 2.4 + float(p)) * 0.035)
                                + upVec * (-0.23 + exh * 0.20 + spy);
-        float alpha = sin(exh * 3.14159265) * (1.0 - exh * 0.35) * 0.24 * u_coldAmt;
+        float alpha = sin(exh * 3.14159265) * (1.0 - exh * 0.35) * 0.095 * u_coldAmt;
         vec3 mistCol = vec3(0.84, 0.90, 0.97);
         v_tint_blend = vec4(mistCol * alpha, alpha);
         vec4 cp = u_viewProj * vec4(center, 1.0);
-        float r = (0.040 + exh * 0.115) * max(cp.w * 0.55, 0.35);
+        float r = (0.058 + exh * 0.14) * max(cp.w * 0.55, 0.35);
         cp.xy += vec2(qx * r * 0.62, qy * r);
         gl_Position = cp;
         return;
     }
 
+    // Reuse the last eight ember slots for a short plume over the fire.
+    if ((p >= 74 && p < 82) || (p >= 130 && p < 154)) {
+        bool camp = p < 82;
+        float strength = camp ? 0.55 : u_cabinSmoke.w;
+        vec3 source = camp ? u_campPos + vec3(0,0.28,0) : u_cabinSmoke.xyz;
+        float dist = length(source - u_camPos);
+        if (strength < 0.04 || dist > (camp ? 38.0 : 96.0)) {
+            gl_Position = vec4(2.0,2.0,2.0,1.0);
+            v_tint_blend = vec4(0);
+            return;
+        }
+        float seed = hsh(p*13);
+        float life = fract(u_time * (camp ? 0.36 : 0.14) + float(p) * (camp ? 0.125 : 1.0/24.0));
+        float height = camp ? 2.25 : 7.8;
+        float rise = height*life*(1.25 - 0.25*life);
+        float gust = u_time*0.87 - life*5.0;
+        float bend = rise * (0.10 + 0.56*life + 0.42*abs(u_partMode));
+        float curl = sin(gust + 0.36*seed)*rise*0.12;
+        vec3 center = source + vec3(bend + curl, rise, 0.36*bend + 0.11*rise*cos(gust));
+        float width = (camp ? 0.18 : 0.24) + rise*(0.17 + 0.08*seed);
+        float phase = seed*6.283 + life*2.0;
+        vec2 q = mat2(cos(phase),sin(phase),-sin(phase),cos(phase)) * vec2(qx, qy*1.32);
+        vec3 up = cross(u_camRight,u_camFwd);
+        gl_Position = u_viewProj * vec4(center + width*(q.x*u_camRight + q.y*up),1);
+        float alpha = (0.28 + 0.12*seed)*strength*smoothstep(0.0,0.07,life)*(1.0-life)*(1.0-life);
+        alpha *= smoothstep(0.6,2.0,dist)*(1.0-smoothstep(0.75,1.0,dist/(camp ? 38.0 : 96.0)));
+        vec3 tint = vec3(0.32,0.35,0.38) + 0.26*u_shSky + 0.05*u_sunCol;
+        if (camp) tint += vec3(0.58,0.23,0.06)*(1.0-life);
+        v_tint_blend = vec4(tint * alpha, alpha);
+        return;
+    }
+
     if (p < 82) {
-        // Campfire rising flame tongues [18..45] & floating hot orange sparks [46..81]
+        // Campfire rising flame tongues [18..45] & floating hot orange sparks [46..73]
         bool isFlame = (p < 46);
         float life = fract(u_time * (isFlame ? 1.55 : 0.72) + hsh(p * 7 + 3));
         float ang = hsh(p * 7 + 1) * 6.2831853 + sin(u_time * 3.2 + float(p)) * 0.45;
@@ -1308,27 +1449,6 @@ void main() {
         return;
     }
 
-    if (p < 154) {
-        // High-Altitude Diegetic Cabin Chimney Smoke Plume [130..153] visible above treeline!
-        int sm = p - 130;
-        if (u_cabinSmoke.w < 0.04) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); v_tint_blend = vec4(0.0); return; }
-        float life = fract(u_time * 0.055 + float(sm) * (1.0 / 24.0));
-        float rise = life * 48.0;
-        float driftX = life * (10.0 + abs(u_partMode) * 14.0) + sin(u_time * 0.9 + float(sm)) * (0.4 + life * 2.2);
-        float driftZ = life * 5.0 + cos(u_time * 0.7 + float(sm) * 1.3) * (0.3 + life * 1.6);
-        vec3 center = u_cabinSmoke.xyz + vec3(driftX, 0.4 + rise, driftZ);
-        float fade = sin(life * 3.14159265) * u_cabinSmoke.w * (1.0 - max(0.0, u_partMode) * 0.55);
-        vec3 smCol = mix(vec3(0.45, 0.49, 0.56), vec3(0.76, 0.80, 0.88), life) * (u_shSky * 0.9 + vec3(0.32));
-        float alpha = clamp(fade * 0.46, 0.0, 0.52);
-        v_tint_blend = vec4(smCol * alpha, alpha);
-        vec4 cp = u_viewProj * vec4(center, 1.0);
-        float nearFade = smoothstep(2.0, 6.0, cp.w);
-        v_tint_blend *= nearFade;
-        float sz = (0.42 + life * 2.15) * max(cp.w * 0.28, 0.45);
-        cp.xy += vec2(qx * sz * 0.75, qy * sz);
-        gl_Position = cp;
-        return;
-    }
 
     int sp = p - 154;
     float sx = (hsh(sp * 3) - 0.5) * 24.0, sy0 = hsh(sp * 3 + 1) * 16.0, sz = (hsh(sp * 3 + 2) - 0.5) * 24.0;
@@ -1829,16 +1949,16 @@ void main() {
     mediump vec3 c1 = texture(u_sceneTex, v_uv).rgb;
     mediump vec3 col = c1;
     if (periph > 0.01) {
-        mediump vec2 rad = vec2(periph * 0.0085 / max(1.0, float(u_beastFocus.z)), periph * 0.0085);
-        mediump vec3 b0 = texture(u_sceneTex, clamp(v_uv + vec2( rad.x,  rad.y) + blurOff, vec2(0.001), vec2(0.999))).rgb;
-        mediump vec3 b1 = texture(u_sceneTex, clamp(v_uv + vec2(-rad.x,  rad.y) - blurOff, vec2(0.001), vec2(0.999))).rgb;
-        mediump vec3 b2 = texture(u_sceneTex, clamp(v_uv + vec2(   0.0, -rad.y * 1.15),   vec2(0.001), vec2(0.999))).rgb;
-        mediump vec3 bok = (c1 + b0 + b1 + b2) * 0.25;
-        col = mix(col, bok, clamp(periph * 1.15, 0.0, 1.0));
-        col.r = mix(col.r, b0.r, periph * 0.24);
+        mediump float rnd = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
+        mediump vec2 rdir = normalize(fDelta + vec2(1e-4));
+        mediump vec2 radStep = vec2(rdir.x / max(1.0, float(u_beastFocus.z)), rdir.y) * (periph * 0.0055 * (0.35 + 0.65 * rnd));
+        mediump vec3 b0 = texture(u_sceneTex, clamp(v_uv + radStep, vec2(0.001), vec2(0.999))).rgb;
+        mediump vec3 b1 = texture(u_sceneTex, clamp(v_uv - radStep, vec2(0.001), vec2(0.999))).rgb;
+        col = (c1 + b0 + b1) * 0.33333;
+        col.r = mix(col.r, b0.r, periph * 0.16);
         mediump float luma = dot(col, vec3(0.299, 0.587, 0.114));
-        col = mix(col, vec3(luma * 0.85, luma * 0.88, luma * 0.96), periph * 0.45);
-        col *= 1.0 - periph * 0.38;
+        col = mix(col, vec3(luma * 0.85, luma * 0.88, luma * 0.96), periph * 0.42);
+        col *= 1.0 - periph * 0.36;
     } else {
         mediump vec3 c0 = texture(u_sceneTex, clamp(v_uv - blurOff, vec2(0.001), vec2(0.999))).rgb;
         mediump vec3 c2 = texture(u_sceneTex, clamp(v_uv + blurOff, vec2(0.001), vec2(0.999))).rgb;

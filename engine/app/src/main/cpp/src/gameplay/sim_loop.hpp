@@ -45,6 +45,7 @@ struct PlayerInput {
     bool toggle_walkie = false;
     bool cycle_marker = false;
     bool cycle_day = false;
+    bool toggle_pause = false;
 };
 
 class GameSimulation {
@@ -60,12 +61,15 @@ public:
     void set_view_state(double wx, double wy, double wz, float yaw, float pitch, WeatherState w, int32_t biome, float sun_elev, bool grounded, bool pom = false);
     void set_ui_overrides(bool menu_open, int32_t blur_level, int32_t flash_mode, bool sun_rays_on, bool refl_on = true, bool show_stats = false, int32_t lod_level = 0);
     void seed_demo_footprints();
+    void set_hud_hidden(bool hidden) { settings_.hide_hud = hidden; }
     void seed_demo_splash(float wx, float amp = 1.25f);
     void set_wendigo_preview(float wx, float wz, WendigoState st, float yaw, float crouch, float aggro, float jaw_open_hint = 0.0f);
     void seed_wendigo_trail(float start_x, float start_z, float yaw, int count = 8);
+    void spawn_carcass_preview(float wx, float wz, float yaw) { coop_.spawn_uncanny_carcass({wx, 0.0f, wz}, yaw); }
     const WendigoDirector& director() const { return director_; }
     const EngineSettings& settings() const { return settings_; }
     bool is_flying() const { return !walk_grounded_; }
+    bool is_time_paused() const { return time_paused_; }
     bool is_pom_enabled() const { return pom_enabled_; }
     bool is_menu_open() const { return settings_.menu_open; }
     int32_t lod_level() const { return settings_.lod_level; }
@@ -116,6 +120,7 @@ private:
     float sun_az_rad_ = 0.88f;
     bool auto_day_cycle_ = true;
     bool walk_grounded_ = true;
+    bool time_paused_ = false;
     bool pom_enabled_ = false;
     int32_t biome_row_ = 0;
     WeatherState weather_ = WeatherState::ClearFrost;

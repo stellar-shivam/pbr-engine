@@ -1,3 +1,4 @@
+#include "world/height_clipmap.hpp"
 #include "render/mesh_archetypes.hpp"
 #include <cmath>
 
@@ -9,12 +10,7 @@ void StaticInstancedMesh::destroy() {
     if (inst_vbo) { glDeleteBuffers(1, &inst_vbo); inst_vbo = 0; }
     if (ibo) { glDeleteBuffers(1, &ibo); ibo = 0; }
 }
-void TerrainSectorMesh::destroy() {
-    if (vao) { glDeleteVertexArrays(1, &vao); vao = 0; }
-    if (vbo) { glDeleteBuffers(1, &vbo); vbo = 0; }
-    if (ibo) { glDeleteBuffers(1, &ibo); ibo = 0; }
-}
-void HorizonWedgeMesh::destroy() {
+void StaticBatch::destroy() {
     if (vao) { glDeleteVertexArrays(1, &vao); vao = 0; }
     if (vbo) { glDeleteBuffers(1, &vbo); vbo = 0; }
     if (ibo) { glDeleteBuffers(1, &ibo); ibo = 0; }
@@ -22,15 +18,47 @@ void HorizonWedgeMesh::destroy() {
 
 namespace {
 struct RawBuilder {
+    float model_scale = 1.0f;
     std::vector<QuantVertex20> verts;
     std::vector<uint16_t> indices;
     uint32_t tris = 0;
 
+    // Temporary contact geometry. Only the existing vertex AO survives upload.
+    struct Box { Vec3 center, half; uint16_t first; };
+    struct Receiver { Vec3 p, n; float ao; uint16_t index, owner; };
+    std::vector<Box> solids;
+    std::vector<Receiver> receivers;
+
+    void bake_contacts() {
+        for (const auto& r : receivers) {
+            float blocked = 0.0f;
+            Vec3 p = r.p + r.n * 0.028f;
+            for (const auto& box : solids) {
+                if (box.first == r.owner) continue;
+                Vec3 d = box.center - p;
+                float dx = std::abs(d.x) - box.half.x;
+                float dy = std::abs(d.y) - box.half.y;
+                float dz = std::abs(d.z) - box.half.z;
+                float gap = std::max(dx, std::max(dy, dz));
+                if (gap >= 0.36f) continue;
+                // Reject coplanar neighbours and solids behind the receiving face.
+                float extent = std::abs(r.n.x) * box.half.x + std::abs(r.n.y) * box.half.y
+                             + std::abs(r.n.z) * box.half.z;
+                float front = d.x * r.n.x + d.y * r.n.y + d.z * r.n.z + extent;
+                float reach = clampf(front * 5.0f, 0.0f, 1.0f);
+                float fade = 1.0f - smoothstepf(gap / 0.36f);
+                blocked += reach * fade;
+            }
+            float visibility = 1.0f - 0.44f * blocked / (1.0f + blocked);
+            verts[r.index].pos_ao[3] = float_to_half(r.ao * visibility);
+        }
+    }
+
     uint16_t push(Vec3 p, float ao, Vec3 n, float rough, Vec2 uv_in, uint8_t mat_id, float sss_wet, uint8_t rim_flag = 0) {
         QuantVertex20 v{};
-        v.pos_ao[0] = float_to_half(p.x);
-        v.pos_ao[1] = float_to_half(p.y);
-        v.pos_ao[2] = float_to_half(p.z);
+        v.pos_ao[0] = float_to_half(p.x * model_scale);
+        v.pos_ao[1] = float_to_half(p.y * model_scale);
+        v.pos_ao[2] = float_to_half(p.z * model_scale);
         v.pos_ao[3] = float_to_half(rim_flag ? 1.0f : ao);
         v.norm_rough[0] = float_to_snorm8(n.x);
         v.norm_rough[1] = float_to_snorm8(n.y);
@@ -51,7 +79,21 @@ struct RawBuilder {
     }
 };
 
-StaticInstancedMesh upload_inst_mesh(const RawBuilder& b, uint32_t max_insts) {
+void upload_batch(StaticBatch& batch, const RawBuilder& m) {
+    glGenVertexArrays(1, &batch.vao); glBindVertexArray(batch.vao);
+    glGenBuffers(1, &batch.vbo); glBindBuffer(GL_ARRAY_BUFFER, batch.vbo);
+    glBufferData(GL_ARRAY_BUFFER, m.verts.size() * sizeof(QuantVertex20), m.verts.data(), GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0); glVertexAttribPointer(0, 4, GL_HALF_FLOAT, GL_FALSE, sizeof(QuantVertex20), reinterpret_cast<void*>(0));
+    glEnableVertexAttribArray(1); glVertexAttribPointer(1, 4, GL_BYTE, GL_TRUE, sizeof(QuantVertex20), reinterpret_cast<void*>(8));
+    glEnableVertexAttribArray(2); glVertexAttribPointer(2, 2, GL_UNSIGNED_SHORT, GL_TRUE, sizeof(QuantVertex20), reinterpret_cast<void*>(12));
+    glEnableVertexAttribArray(3); glVertexAttribIPointer(3, 4, GL_UNSIGNED_BYTE, sizeof(QuantVertex20), reinterpret_cast<void*>(16));
+    glGenBuffers(1, &batch.ibo); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, batch.ibo);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, m.indices.size() * sizeof(uint16_t), m.indices.data(), GL_STATIC_DRAW);
+    glBindVertexArray(0);
+}
+
+StaticInstancedMesh upload_inst_mesh(RawBuilder& b, uint32_t max_insts) {
+    b.bake_contacts();
     StaticInstancedMesh out{};
     out.index_count = static_cast<GLsizei>(b.indices.size());
     out.tris_per_inst = b.tris;
@@ -144,7 +186,7 @@ void add_conical_pine_tier(RawBuilder& m, float y_edge, float outer_r, float tie
     }
 }
 
-void add_bevel_box(RawBuilder& m, Vec3 c, Vec3 h, float yaw, uint8_t mat, float ao_enclosure) {
+void add_bevel_box(RawBuilder& m, Vec3 c, Vec3 h, float yaw, uint8_t mat, float ao_enclosure, int buried_face = -1, bool log_wall = false) {
     float ca = std::cos(yaw), sa = std::sin(yaw);
     float ix = h.x, iy = h.y, iz = h.z;
     const float pts[24][3] = {
@@ -154,20 +196,37 @@ void add_bevel_box(RawBuilder& m, Vec3 c, Vec3 h, float yaw, uint8_t mat, float 
     };
     const float nrms[6][3] = {{0,0,1},{0,0,-1},{1,0,0},{-1,0,0},{0,1,0},{0,-1,0}};
     uint16_t b = static_cast<uint16_t>(m.verts.size());
+    if (mat != 14) {
+        m.solids.push_back({c, {std::abs(ca) * h.x + std::abs(sa) * h.z, h.y,
+                                std::abs(sa) * h.x + std::abs(ca) * h.z}, b});
+    }
     bool vertical_post = (h.y > h.x * 2.0f && h.y > h.z * 2.0f);
     for (int i = 0; i < 24; ++i) {
         int f = i / 4;
         Vec3 wp{c.x + pts[i][0] * ca - pts[i][2] * sa, c.y + pts[i][1], c.z + pts[i][0] * sa + pts[i][2] * ca};
         Vec3 wn{nrms[f][0] * ca - nrms[f][2] * sa, nrms[f][1], nrms[f][0] * sa + nrms[f][2] * ca};
-        float crease_ao = (pts[i][1] < 0.0f ? 0.34f : 0.94f) * ao_enclosure;
+        float crease_ao = (pts[i][1] < 0.0f ? 0.55f : 0.98f) * ao_enclosure;
+        if (mat != 14) m.receivers.push_back({wp, wn, crease_ao, static_cast<uint16_t>(b + i), b});
         float fu = (f < 2) ? pts[i][0] : ((f < 4) ? pts[i][2] : pts[i][0]);
         float fv = (f < 4) ? pts[i][1] : pts[i][2];
         Vec2 buv = vertical_post
             ? Vec2{clampf(fv * 0.45f, -7.0f, 7.0f), clampf(fu * 0.90f + 0.12f, -7.0f, 7.0f)}
             : Vec2{clampf(fu * 0.65f, -7.0f, 7.0f), clampf(fv * 0.65f, -7.0f, 7.0f)};
-        m.push(wp, crease_ao, wn, mat == 11 ? 0.30f : 0.86f, buv, mat, mat == 9 ? 0.20f : 0.0f);
+        float tag = mat == 9 ? 0.20f : 0.0f;
+        if (log_wall && f < 4) {
+            // Metres from the window center, continuous across separate wall pieces.
+            bool front = c.z < -2.0f;
+            buv = {f < 2 ? wp.x - (front ? 1.79f : 0.0f) : wp.z, wp.y - 1.63f};
+            tag = front ? 0.315f : 0.28f;
+        } else if (mat == 14 && h.y > h.x && h.y > h.z) {
+            // Normalized lantern faces. Collapse the caps onto the dark border.
+            buv = {fu / (f < 2 ? h.x : h.z), f < 4 ? fv / h.y : 1.0f};
+            tag = 0.36f;
+        }
+        m.push(wp, crease_ao, wn, mat == 11 ? 0.30f : 0.86f, buv, mat, tag);
     }
     for (int f = 0; f < 6; ++f) {
+        if (f == buried_face) continue;
         uint16_t o = b + f * 4;
         if (f == 1 || f == 2 || f == 4) { m.tri(o, o+2, o+1); m.tri(o, o+3, o+2); }
         else { m.tri(o, o+1, o+2); m.tri(o, o+2, o+3); }
@@ -197,6 +256,7 @@ void add_beam(RawBuilder& m, Vec3 p0, Vec3 p1, float rw, float rh, uint8_t mat, 
         int f = i / 4;
         Vec3 wp = ctr + right * loc[i][0] + up * loc[i][1] + fwd * loc[i][2];
         Vec3 wn = normalize3(right * nloc[f][0] + up * nloc[f][1] + fwd * nloc[f][2]);
+        m.receivers.push_back({wp, wn, ao_enclosure, static_cast<uint16_t>(b + i), b});
         // Align grain along beam longitudinal axis (fwd = loc[i][2] -> buv.x)
         float along = loc[i][2];
         float across = (f < 2) ? loc[i][0] : ((f < 4) ? loc[i][1] : loc[i][0]);
@@ -255,12 +315,14 @@ void MeshArchetypeStore::init_gl() {
     struct LvSpec { float step; int r_in; int r_out; };
     constexpr LvSpec kLevels[5] = {{1.0f, 0, 16}, {2.0f, 16, 48}, {4.0f, 48, 112}, {8.0f, 112, 224}, {16.0f, 224, 384}};
     constexpr int kQuads[4][2] = {{-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
+    RawBuilder terrain; // All 20 quadrants fit in a 16-bit index buffer.
     for (int l = 0; l < 5; ++l) {
         int half_c = static_cast<int>(kLevels[l].r_out / kLevels[l].step);
         int inner_c = static_cast<int>(kLevels[l].r_in / kLevels[l].step);
         int N = half_c + 1;
         for (int q = 0; q < 4; ++q) {
-            RawBuilder m;
+            auto& m = terrain;
+            const size_t first = m.indices.size();
             std::vector<uint16_t> grid(static_cast<size_t>(N * N));
             int sx = kQuads[q][0], sz = kQuads[q][1];
             for (int j = 0; j < N; ++j) {
@@ -282,20 +344,13 @@ void MeshArchetypeStore::init_gl() {
             }
             TerrainSectorMesh ts{};
             ts.level = l; ts.sx = sx; ts.sz = sz; ts.max_r = static_cast<float>(kLevels[l].r_out);
-            ts.tris = m.tris; ts.index_count = static_cast<GLsizei>(m.indices.size());
-            glGenVertexArrays(1, &ts.vao); glBindVertexArray(ts.vao);
-            glGenBuffers(1, &ts.vbo); glBindBuffer(GL_ARRAY_BUFFER, ts.vbo);
-            glBufferData(GL_ARRAY_BUFFER, m.verts.size() * sizeof(QuantVertex20), m.verts.data(), GL_STATIC_DRAW);
-            glEnableVertexAttribArray(0); glVertexAttribPointer(0, 4, GL_HALF_FLOAT, GL_FALSE, sizeof(QuantVertex20), reinterpret_cast<void*>(0));
-            glEnableVertexAttribArray(1); glVertexAttribPointer(1, 4, GL_BYTE, GL_TRUE, sizeof(QuantVertex20), reinterpret_cast<void*>(8));
-            glEnableVertexAttribArray(2); glVertexAttribPointer(2, 2, GL_UNSIGNED_SHORT, GL_TRUE, sizeof(QuantVertex20), reinterpret_cast<void*>(12));
-            glEnableVertexAttribArray(3); glVertexAttribIPointer(3, 4, GL_UNSIGNED_BYTE, sizeof(QuantVertex20), reinterpret_cast<void*>(16));
-            glGenBuffers(1, &ts.ibo); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ts.ibo);
-            glBufferData(GL_ELEMENT_ARRAY_BUFFER, m.indices.size() * sizeof(uint16_t), m.indices.data(), GL_STATIC_DRAW);
-            glBindVertexArray(0);
+            ts.index_count = static_cast<GLsizei>(m.indices.size() - first);
+            ts.tris = ts.index_count / 3;
             terrain_sectors.push_back(ts);
         }
     }
+
+    upload_batch(terrain_batch, terrain);
 
     // 2. Hero SDF Cylinder Trunk (17.5-78m smooth billboard with packed radius*12 so snorm8 keeps top taper!) + Real 3D Tapered Fluted Trunk
     {
@@ -314,12 +369,12 @@ void MeshArchetypeStore::init_gl() {
         RawBuilder m;
         // 6-sided tapered bark trunk + flared root collar (-0.22..0.95) + 5 crown limbs + 6 lower dry deadwood snag twigs!
         constexpr float kRingY[5] = {-0.22f, 0.05f, 0.38f, 0.68f, 0.95f};
-        constexpr float kRingR[5] = {0.036f, 0.019f, 0.015f, 0.012f, 0.007f};
+        constexpr float kRingR[5] = {0.044f, 0.020f, 0.015f, 0.011f, 0.007f};
         for (int r = 0; r < 5; ++r) {
             float ao = (r == 0) ? 0.20f : (0.58f + kRingY[r] * 0.38f);
             for (int s = 0; s <= 6; ++s) {
                 float a = (static_cast<float>(s) / 6.0f) * 6.2831853f;
-                float flute = (r == 0) ? (1.0f + 0.34f * std::cos(a * 3.0f)) : 1.0f;
+                float flute = (r == 0) ? (1.0f + 0.42f * std::cos(a * 3.0f)) : 1.0f;
                 float rad = kRingR[r] * flute;
                 Vec3 n{std::cos(a), r == 0 ? 0.25f : 0.12f, std::sin(a)};
                 m.push({std::cos(a) * rad, kRingY[r], std::sin(a) * rad}, ao, normalize3(n), 0.84f,
@@ -359,120 +414,118 @@ void MeshArchetypeStore::init_gl() {
         lod0_trunk_3d = upload_inst_mesh(m, 512);
     }
 
-    // 3. Opaque LOD0 Tall Scots-Pine Whorls (trunks visible beneath 0.35H + staggered frosty conical tiers!)
+    // One tapered limb per pair of sprays. Open roots sit inside the trunk.
     {
-        RawBuilder m;
-        for (int t = 0; t < 8; ++t) {
-            float f = static_cast<float>(t) / 7.0f;
-            float y_edge = 0.34f + f * 0.58f;
-            float cone_r = 0.128f * std::pow(1.0f - 0.80f * f, 0.88f) + 0.016f;
-            float tier_h = 0.142f * (1.0f - 0.24f * f);
-            float droop = 0.034f * (1.0f - 0.45f * f);
-            float ao_in = 0.14f + 0.16f * f;
-            float ao_out = 0.68f + 0.32f * f;
-            add_conical_pine_tier(m, y_edge, cone_r, tier_h, droop, t * 0.52f, 7, ao_in, ao_out, 500 + t * 17, 2, true);
-        }
-        // Crisp pointed conifer leader spire overlapped tightly over upper tiers (zero gap from below!)
-        uint16_t sp_tip = m.push({0.0f, 1.05f, 0.0f}, 1.00f, {0.0f, 1.0f, 0.0f}, 0.86f, {0.0f, 0.0f}, 2, 0.90f);
-        uint16_t sp_ring[6];
-        for (int s = 0; s < 6; ++s) {
-            float a = (static_cast<float>(s) / 6.0f) * 6.2831853f;
-            float rx = std::cos(a) * 0.036f, rz = std::sin(a) * 0.036f;
-            sp_ring[s] = m.push({rx, 0.87f, rz}, 0.52f,
-                                normalize3({std::cos(a), 0.72f, std::sin(a)}), 0.88f, {rx * 22.0f, rz * 22.0f}, 2, 0.48f);
-        }
-        for (int s = 0; s < 6; ++s) m.tri(sp_tip, sp_ring[(s + 1) % 6], sp_ring[s]);
-        lod0_core = upload_inst_mesh(m, 1024);
-    }
-
-    // 4. 0-17.5m Frosted Layered Conifer Bough V-Sprays (tucked cleanly inside outer cone tips -> zero floating loose fronds!)
-    {
-        RawBuilder m;
-        for (int b = 0; b < 18; ++b) {
-            float bf = static_cast<float>(b) / 17.0f, wy = 0.37f + bf * 0.56f, ang = b * 2.3999632f + 0.35f;
-            float cone_r = 0.128f * std::pow(1.0f - 0.82f * bf, 0.88f) + 0.014f;
-            float reach = (bf > 0.90f) ? 0.005f : cone_r * (0.48f + (b & 1) * 0.12f);
-            float card_w = (0.015f + 0.020f * (1.0f - bf * 0.65f));
-            float card_l = (0.018f + 0.024f * (1.0f - bf * 0.65f));
-            Vec3 base{std::cos(ang) * reach, wy - 0.014f, std::sin(ang) * reach};
-            Vec3 n = normalize3({std::cos(ang) * 0.72f, 0.69f, std::sin(ang) * 0.72f});
-            for (int card = 0; card < 2; ++card) {
-                float ca = ang + (card == 0 ? -0.48f : 0.48f);
-                Vec3 right{-std::sin(ca) * card_w, card == 0 ? 0.013f : -0.013f, std::cos(ca) * card_w};
-                Vec3 up{std::cos(ang) * card_l, -0.016f + bf * 0.022f, std::sin(ang) * card_l};
-                uint16_t s0 = static_cast<uint16_t>(m.verts.size());
-                float ao_base = 0.14f + bf * 0.18f;
-                float ao_tip  = 0.78f + bf * 0.22f;
-                m.push(base, ao_base, n, 0.86f, {0.50f, 0.96f}, 16, 0.22f);
-                m.push(base - right * 0.85f + up * 0.30f, ao_base + 0.20f, n, 0.85f, {0.10f, 0.66f}, 16, 0.44f);
-                m.push(base - right * 0.72f + up * 0.75f, ao_tip  * 0.88f, n, 0.85f, {0.16f, 0.24f}, 16, 0.76f);
-                m.push(base + up * 1.0f, ao_tip, n, 0.82f, {0.50f, 0.04f}, 16, 0.94f);
-                m.push(base + right * 0.72f + up * 0.75f, ao_tip  * 0.88f, n, 0.85f, {0.84f, 0.24f}, 16, 0.76f);
-                m.push(base + right * 0.85f + up * 0.30f, ao_base + 0.20f, n, 0.85f, {0.90f, 0.66f}, 16, 0.44f);
-                m.tri(s0, s0+1, s0+2); m.tri(s0, s0+2, s0+3); m.tri(s0, s0+3, s0+4); m.tri(s0, s0+4, s0+5);
-            }
-        }
-        lod0_twig_card = upload_inst_mesh(m, 512);
-    }
-
-    // 5. Crisp Conical LOD1 Pine Tiers + Grounded LOD2 Spire (with base trunk+skirt to -0.18 -> ZERO floating far trees!)
-    {
-        RawBuilder m;
-        for (int t = 0; t < 4; ++t) {
-            float f = static_cast<float>(t) / 3.0f;
-            float y_edge = 0.34f + f * 0.56f;
-            float cone_r = 0.130f * std::pow(1.0f - 0.78f * f, 0.88f) + 0.017f;
-            float tier_h = 0.195f * (1.0f - 0.22f * f);
-            float droop = 0.034f * (1.0f - 0.45f * f);
-            add_conical_pine_tier(m, y_edge, cone_r, tier_h, droop, t * 0.55f, 5, 0.16f + 0.14f * f, 0.68f + 0.32f * f, 900 + t * 13, 2, false);
-        }
-        uint16_t sp_tip = m.push({0.0f, 1.05f, 0.0f}, 1.00f, {0.0f, 1.0f, 0.0f}, 0.88f, {0.0f, 0.0f}, 2, 0.90f);
+        RawBuilder core, m, mid, distant, caster;
+        uint16_t sp_tip = core.push({0.0f, 1.03f, 0.0f}, 0.96f, {0.0f, 1.0f, 0.0f}, 0.86f, {0.0f, 0.0f}, 2, 0.88f);
         uint16_t sp_ring[5];
         for (int s = 0; s < 5; ++s) {
             float a = (static_cast<float>(s) / 5.0f) * 6.2831853f;
-            float rx = std::cos(a) * 0.036f, rz = std::sin(a) * 0.036f;
-            sp_ring[s] = m.push({rx, 0.86f, rz}, 0.48f,
-                                normalize3({std::cos(a), 0.72f, std::sin(a)}), 0.88f, {rx * 22.0f, rz * 22.0f}, 2, 0.44f);
+            float rx = std::cos(a) * 0.009f, rz = std::sin(a) * 0.009f;
+            sp_ring[s] = core.push({rx, 0.91f, rz}, 0.42f,
+                                normalize3({std::cos(a), 0.72f, std::sin(a)}), 0.88f, {rx * 22.0f, rz * 22.0f}, 2, 0.40f);
         }
-        for (int s = 0; s < 5; ++s) m.tri(sp_tip, sp_ring[(s + 1) % 5], sp_ring[s]);
-        lod1_crown = upload_inst_mesh(m, 2048);
-    }
-    // 5B. Crisp 1-Triangle-Per-Face Single-Cone Shadow Canopy (4 tris total -> ultra-clean pine shadow silhouettes!)
-    {
-        RawBuilder m;
-        uint16_t tip = m.push({0.0f, 1.04f, 0.0f}, 1.0f, {0.0f, 1.0f, 0.0f}, 0.88f, {0.5f, 0.1f}, 2, 0.90f);
-        for (int s = 0; s < 4; ++s) {
-            float a = (static_cast<float>(s) / 4.0f) * 6.2831853f + 0.35f;
-            m.push({std::cos(a) * 0.132f, 0.28f, std::sin(a) * 0.132f}, 0.25f,
-                   normalize3({std::cos(a), 0.35f, std::sin(a)}), 0.88f, {s * 0.25f, 0.9f}, 2, 0.35f);
+        for (int s = 0; s < 5; ++s) core.tri(sp_tip, sp_ring[(s + 1) % 5], sp_ring[s]);
+        for (int b = 0; b < 26; ++b) {
+            float bf = static_cast<float>(b) / 25.0f;
+            float wy = 0.31f + bf * 0.64f;
+            float ang = b * 2.3999632f + 0.35f;
+            float cone_r = 0.118f * std::pow(1.0f - 0.82f * bf, 0.86f) + 0.014f;
+            float card_w = 0.041f - 0.016f * bf;
+            float card_l = cone_r * (1.08f + 0.20f * hash2u(b, 43)) + 0.006f;
+            float drop = (0.061f + 0.023f * hash2u(b, 81)) * (1.0f - 0.55f * bf);
+            Vec3 axis{std::cos(ang), 0, std::sin(ang)};
+            Vec3 side{-axis.z, 0, axis.x};
+            Vec3 base{0, wy, 0};
+            float w = 0.0026f - 0.0016f * bf;
+            uint16_t i = static_cast<uint16_t>(core.verts.size());
+            core.push(base - side * w, 0.22f, side * -1.0f, 0.9f, {0,0}, 2, 0.04f);
+            core.push(base + side * w, 0.22f, side, 0.9f, {1,0}, 2, 0.04f);
+            core.push(base + Vec3{0, w * 2, 0}, 0.38f, {0,1,0}, 0.9f, {0.5f,0}, 2, 0.28f);
+            core.push(base + (axis * card_l - Vec3{0,drop,0}) * 0.64f,
+                      0.58f, axis, 0.9f, {0.5f,1}, 2, 0.18f);
+            core.tri(i, i+2, i+3);
+            core.tri(i+2, i+1, i+3);
+            core.tri(i+1, i, i+3);
+            Vec3 n = normalize3({std::cos(ang) * 0.72f, 0.69f, std::sin(ang) * 0.72f});
+            for (int card = 0; card < 2; ++card) {
+                float fold = card == 0 ? -1.0f : 1.0f;
+                // A shorter lateral spray fills the root without duplicating the outer tip.
+                float scale = card == 0 ? 1.0f : 0.70f + 0.14f * hash2u(b, 87);
+                Vec3 right = (side + Vec3{0, fold * 0.66f, 0}) * (card_w * scale);
+                Vec3 up = (axis + side * (card == 0 ? 0.0f : 0.39f)) * (card_l * scale)
+                        - Vec3{0, drop * scale + fold * 0.006f, 0};
+                // Both reduced crowns inherit the exact branch axis, tilt and atlas.
+                auto spray = [&](RawBuilder& dst, uint8_t mat, Vec3 width) {
+                    uint16_t k = static_cast<uint16_t>(dst.verts.size());
+                    dst.push(base - width * 0.86f, 0.38f, n, 0.86f, {0.05f,0.97f}, mat, 0.16f);
+                    dst.push(base + up - width * 0.60f, 0.94f, n, 0.82f, {0.12f,0.05f}, mat, 0.78f);
+                    dst.push(base + up + width * 0.60f, 0.94f, n, 0.82f, {0.88f,0.05f}, mat, 0.78f);
+                    dst.push(base + width * 0.86f, 0.38f, n, 0.86f, {0.95f,0.97f}, mat, 0.16f);
+                    dst.tri(k,k+1,k+2);
+                    dst.tri(k,k+2,k+3);
+                };
+                // A tapered primary spray and shorter side needle cluster. Leave light
+                // gaps between sprays without sampling alpha in the depth pass.
+                uint16_t k0 = static_cast<uint16_t>(caster.verts.size());
+                Vec3 shoulder = base + up * 0.42f;
+                Vec3 span = right * (0.51f + 0.18f * hash2u(b, 63));
+                auto point = [&](Vec3 pos) { caster.push(pos, 1, n, 0.86f, {0,0}, 2, 0); };
+                point(shoulder - span);
+                point(shoulder + span);
+                point(base + up * (0.87f + 0.12f * hash2u(b, 64)));
+                caster.tri(k0,k0+1,k0+2);
+                if (card == 0) {
+                    point(base);
+                    caster.tri(k0,k0+3,k0+1);
+                }
+                spray(mid, 2, right);
+                // 16 main sprays distributed from the lowest branch to the tip.
+                if (card == 0 && (b % 5 == 0 || b % 5 == 2 || b % 5 == 3))
+                    spray(distant, 8, right * 1.28f);
+                uint16_t s0 = static_cast<uint16_t>(m.verts.size());
+                float ao_base = 0.16f + bf * 0.20f;
+                float ao_tip  = 0.78f + bf * 0.22f;
+                m.push(base, ao_base, n, 0.86f, {0.50f, 0.96f}, 16, 0.22f);
+                m.push(base - right * 0.90f + up * 0.32f, ao_base + 0.20f, n, 0.85f, {0.06f, 0.66f}, 16, 0.46f);
+                m.push(base - right * 0.78f + up * 0.76f, ao_tip  * 0.90f, n, 0.85f, {0.14f, 0.22f}, 16, 0.78f);
+                m.push(base + up * 1.0f, ao_tip, n, 0.82f, {0.50f, 0.04f}, 16, 0.94f);
+                m.push(base + right * 0.78f + up * 0.76f, ao_tip  * 0.90f, n, 0.85f, {0.86f, 0.22f}, 16, 0.78f);
+                m.push(base + right * 0.90f + up * 0.32f, ao_base + 0.20f, n, 0.85f, {0.94f, 0.66f}, 16, 0.46f);
+                m.tri(s0, s0+1, s0+2); m.tri(s0, s0+2, s0+3); m.tri(s0, s0+3, s0+4); m.tri(s0, s0+4, s0+5);
+            }
         }
-        for (int s = 0; s < 4; ++s) m.tri(tip, 1 + ((s + 1) & 3), 1 + s);
-        shadow_crown_cone = upload_inst_mesh(m, 64);
-    }
-    {
-        RawBuilder m;
-        // Ground-anchored lower trunk + 3 conical pine tiers -> ZERO floating & matches LOD1 green silhouette!
+        // The trunk uses height scaling (material 17), the sprays use crown radius.
+        const uint16_t stem = static_cast<uint16_t>(caster.verts.size());
+        for (int j=0; j<4; ++j) {
+            const float a = j * 1.57079633f;
+            Vec3 dir{std::cos(a),0,std::sin(a)};
+            caster.push(dir*0.021f + Vec3{0,-0.03f,0}, 1, dir, 0.84f, {0,0}, 17, 0);
+            caster.push(dir*0.007f + Vec3{0,0.97f,0}, 1, dir, 0.84f, {0,0}, 17, 0);
+        }
+        for (int j=0; j<4; ++j) {
+            uint16_t a = stem+2*j, b = stem+2*((j+1)%4);
+            caster.tri(a,b,a+1);
+            caster.tri(a+1,b,b+1);
+        }
+        shadow_tree = upload_inst_mesh(caster, 64);
+        lod0_core = upload_inst_mesh(core, 1024);
+        lod0_twig_card = upload_inst_mesh(m, 512);
+        // Four trunk faces plus 32 branch triangles match the culler reservation.
         {
-            uint16_t b = static_cast<uint16_t>(m.verts.size());
-            m.push({0.0f, 0.56f, 0.0f}, 0.28f, {0.0f, 0.4f, 0.0f}, 0.92f, {0.5f, 0.1f}, 8, 0.05f);
+            uint16_t b = static_cast<uint16_t>(distant.verts.size());
+            distant.push({0.0f, 1.0f, 0.0f}, 0.28f, {0.0f, 0.4f, 0.0f}, 0.92f, {0.5f, 0.1f}, 8, 0.05f);
             for (int s = 0; s < 4; ++s) {
                 float a = (static_cast<float>(s) / 4.0f) * 6.283185f + 0.25f;
-                m.push({std::cos(a) * 0.024f, -0.18f, std::sin(a) * 0.024f}, 0.18f, {std::cos(a), 0.1f, std::sin(a)}, 0.94f, {0.5f, 0.9f}, 8, 0.02f);
+                distant.push({std::cos(a) * 0.008f, -0.03f, std::sin(a) * 0.008f}, 0.18f, {std::cos(a), 0.1f, std::sin(a)}, 0.94f, {0.5f, 0.9f}, 8, 0.02f);
             }
-            for (int s = 0; s < 4; ++s) m.tri(b, b + 1 + ((s + 1) & 3), b + 1 + s);
+            for (int s = 0; s < 4; ++s) distant.tri(b, b + 1 + ((s + 1) & 3), b + 1 + s);
         }
-        for (int tier = 0; tier < 3; ++tier) {
-            uint16_t b = static_cast<uint16_t>(m.verts.size());
-            float y0 = 0.34f + tier * 0.22f, yt = 0.62f + tier * 0.21f, rad = 0.122f * (1.0f - tier * 0.26f);
-            m.push({0, yt, 0}, 0.95f, {0, 0.9f, 0.2f}, 0.9f, {0.5f, 0.1f}, 8, 0.85f);
-            for (int s = 0; s < 4; ++s) {
-                float a = (static_cast<float>(s) / 4.0f) * 6.283185f + tier * 0.52f;
-                m.push({std::cos(a) * rad, y0, std::sin(a) * rad}, 0.28f, {std::cos(a)*0.8f, 0.4f, std::sin(a)*0.8f}, 0.9f, {s*0.25f, 0.88f}, 8, 0.30f);
-            }
-            for (int s = 0; s < 4; ++s) m.tri(b, b + 1 + ((s + 1) & 3), b + 1 + s);
-        }
-        lod2_spire = upload_inst_mesh(m, 2048);
+        lod2_spire = upload_inst_mesh(distant, 2048);
+        lod1_crown = upload_inst_mesh(mid, 2048);
     }
+
+
 
     // 6. 48-Tri Organic Sculpted Voronoi Granite Boulder (subdivided dome + buried snow-collar skirt!)
     {
@@ -483,14 +536,14 @@ void MeshArchetypeStore::init_gl() {
             planes[k] = {std::cos(pa), py, std::sin(pa), 0.72f + hash2u(3, k * 11) * 0.22f};
         }
         auto shape_rv = [&](float dx, float dy, float dz) -> Vec3 {
-            float x = dx, y = dy * 0.76f, z = dz;
-            float n = (fbm2(dx * 2.4f + 3.1f, dz * 2.4f - 1.7f, 2) - 0.5f) * 0.22f;
+            float x = dx, y = (dy > 0.0f ? dy * 0.68f : dy * 0.76f), z = dz;
+            float n = (fbm2(dx * 2.1f + 3.1f, dz * 2.1f - 1.7f, 2) - 0.5f) * 0.18f;
             x *= (1.0f + n); z *= (1.0f + n);
             for (const auto& p : planes) {
                 float d = x * p.x + y * p.y + z * p.z;
                 if (d > p.w) { x -= (d - p.w) * p.x; y -= (d - p.w) * p.y; z -= (d - p.w) * p.z; }
             }
-            return {x, y + 0.30f, z};
+            return {x, y + 0.20f, z};
         };
         auto emit_rock_tri = [&](Vec3 a, Vec3 b, Vec3 c) {
             Vec3 fn = normalize3({(b.y-a.y)*(c.z-a.z) - (b.z-a.z)*(c.y-a.y),
@@ -503,17 +556,17 @@ void MeshArchetypeStore::init_gl() {
                 float u = (p.x * t_ax.x + p.y * t_ax.y + p.z * t_ax.z) * 1.15f + 0.5f;
                 float v = (p.x * b_ax.x + p.y * b_ax.y + p.z * b_ax.z) * 1.15f + 0.5f;
                 float ao = p.y < 0.20f ? 0.22f : (0.50f + 0.50f * std::max(0.0f, n.y));
-                return m.push(p, ao, n, 0.84f, {u, v}, 1, clampf((n.y - 0.28f) * 2.2f, 0.0f, 1.0f) * 0.92f);
+                return m.push(p, ao, n, 0.84f, {u, v}, 1, clampf((p.y - 0.27f) * 3.1f + 0.18f * n.y, 0.0f, 1.0f));
             };
             uint16_t i0 = p3(a), i1 = p3(b), i2 = p3(c);
             m.tri(i0, i1, i2);
         };
-        Vec3 vT = shape_rv(0.08f, 1.0f, -0.05f), vB = shape_rv(0.0f, -0.55f, 0.0f);
+        Vec3 vT = shape_rv(0.08f, 1.0f, -0.05f), vB = shape_rv(0.0f, -0.82f, 0.0f);
         Vec3 mid[6], eq[12], sk[6];
         for (int s = 0; s < 6; ++s) {
             float a = (static_cast<float>(s) / 6.0f) * 6.283185f;
             mid[s] = shape_rv(std::cos(a) * 0.58f, 0.62f + (s & 1) * 0.08f, std::sin(a) * 0.58f);
-            sk[s]  = shape_rv(std::cos(a + 0.15f) * 0.92f, -0.25f, std::sin(a + 0.15f) * 0.92f);
+            sk[s]  = shape_rv(std::cos(a + 0.15f) * 0.92f, -0.49f, std::sin(a + 0.15f) * 0.92f);
         }
         for (int s = 0; s < 12; ++s) {
             float a = (static_cast<float>(s) / 12.0f) * 6.283185f;
@@ -600,6 +653,7 @@ void MeshArchetypeStore::init_gl() {
     // 7b. Tall Walkable Wooden Fire Lookout Watchtower (Stone Piers + X-Braced Framing + 5 Flights + Panorama Deck + Hipped Roof!)
     {
         RawBuilder m;
+        m.model_scale = HeightClipmap::LANDMARK_SCALE;
         constexpr float kCorners[4][2] = {{-2.05f, -2.05f}, {2.05f, -2.05f}, {2.05f, 2.05f}, {-2.05f, 2.05f}};
         for (const auto& cp : kCorners) {
             add_bevel_box(m, {cp[0], -0.15f, cp[1]}, {0.34f, 0.55f, 0.34f}, 0.0f, 1, 0.82f);  // Embedded stone pier
@@ -724,56 +778,117 @@ void MeshArchetypeStore::init_gl() {
     // 7b-2. Cozy Survival Cabin (6x5m timber lodge, 4 window bays, wood stove, drying rack, rug & stone chimney!)
     {
         RawBuilder m;
+        m.model_scale = HeightClipmap::LANDMARK_SCALE;
         // Stone foundation piers & hearth pad
         add_bevel_box(m, {0.0f, -0.05f, 0.0f}, {3.05f, 0.36f, 2.55f}, 0.0f, 1, 0.85f);
         add_bevel_box(m, {-0.10f, -0.08f, -2.75f}, {1.25f, 0.24f, 0.42f}, 0.0f, 1, 0.85f); // Front entry step
-        // Cozy timber floor deck (y=0.34m)
+        // Cozy timber floor deck (y=0.34m) + Covered Front Porch Deck & Steps!
         add_bevel_box(m, {0.0f, 0.30f, 0.0f}, {2.96f, 0.06f, 2.46f}, 0.0f, 9, 0.90f);
-        // 4 sturdy corner log posts
+        add_bevel_box(m, {0.0f, 0.27f, -2.92f}, {2.96f, 0.06f, 0.60f}, 0.0f, 9, 0.86f);
+        for (int st = 0; st < 3; ++st) {
+            float sf = static_cast<float>(st);
+            add_bevel_box(m, {-0.10f, 0.20f - sf * 0.095f, -3.54f - sf * 0.24f}, {0.92f, 0.05f, 0.14f}, 0.0f, 9, 0.82f);
+        }
+        // Covered Front Porch Posts, Railings, Spindles & Hanging Doorway Lantern
+        for (float px : {-2.85f, -1.05f, 0.85f, 2.85f}) {
+            add_bevel_box(m, {px, 1.35f, -3.42f}, {0.085f, 1.05f, 0.085f}, 0.0f, 9, 0.85f);
+        }
+        add_bevel_box(m, {0.0f, 2.33f, -3.42f}, {2.98f, 0.10f, 0.12f}, 0.0f, 9, 0.86f);
+        add_beam(m, {-2.85f, 1.06f, -3.42f}, {-1.05f, 1.06f, -3.42f}, 0.048f, 0.045f, 9, 0.90f);
+        add_beam(m, { 0.85f, 1.06f, -3.42f}, { 2.85f, 1.06f, -3.42f}, 0.048f, 0.045f, 9, 0.90f);
+        for (float sx : {-2.40f, -1.95f, -1.50f, 1.35f, 1.85f, 2.35f}) {
+            add_bevel_box(m, {sx, 0.68f, -3.42f}, {0.032f, 0.36f, 0.032f}, 0.0f, 9, 0.86f);
+        }
+        add_bevel_box(m, {0.92f, 1.72f, -2.52f}, {0.07f, 0.11f, 0.07f}, 0.0f, 14, 1.0f);
+        add_bevel_box(m, {0.92f, 1.86f, -2.44f}, {0.09f, 0.025f, 0.12f}, 0.0f, 11, 1.0f);
+        auto add_log_wall = [&](Vec3 c, Vec3 h) {
+            add_bevel_box(m, c, h, 0.0f, 9, 0.84f, -1, true);
+        };
+        // 4 sturdy corner log posts + Protruding Interlocking Round-Log Corner Notches!
         for (float sx : {-2.85f, 2.85f}) {
             for (float sz : {-2.35f, 2.35f}) {
                 add_bevel_box(m, {sx, 1.56f, sz}, {0.14f, 1.24f, 0.14f}, 0.0f, 9, 0.85f);
+                float xsgn = (sx > 0.0f) ? 1.0f : -1.0f, zsgn = (sz > 0.0f) ? 1.0f : -1.0f;
+                for (int lc = 0; lc < 8; ++lc) {
+                    float ly = 0.44f + static_cast<float>(lc) * 0.28f;
+                    add_bevel_box(m, {sx + xsgn * 0.20f, ly, sz}, {0.11f, 0.09f, 0.10f}, 0.0f, 9, 0.78f, sx > 0 ? 3 : 2);
+                    add_bevel_box(m, {sx, ly + 0.12f, sz + zsgn * 0.20f}, {0.10f, 0.09f, 0.11f}, 0.0f, 9, 0.78f, sz > 0 ? 1 : 0);
+                }
             }
         }
-        // Lower knee-walls + upper lintel headers preserving doorway (-Z [-0.95..0.75]) and 4 window bays!
-        // Front (-Z = -2.35): left wall [-2.85..-0.95], right lower [-0.95..2.85] -> window [1.10..2.35]
-        add_bevel_box(m, {-1.90f, 1.56f, -2.35f}, {0.95f, 1.22f, 0.12f}, 0.0f, 9, 0.84f);
-        add_bevel_box(m, { 1.80f, 0.72f, -2.35f}, {1.05f, 0.38f, 0.12f}, 0.0f, 9, 0.84f);
-        add_bevel_box(m, { 1.80f, 2.48f, -2.35f}, {1.05f, 0.30f, 0.12f}, 0.0f, 9, 0.84f);
-        add_bevel_box(m, { 0.95f, 1.56f, -2.35f}, {0.16f, 1.22f, 0.12f}, 0.0f, 9, 0.84f);
-        add_bevel_box(m, { 2.65f, 1.56f, -2.35f}, {0.18f, 1.22f, 0.12f}, 0.0f, 9, 0.84f);
-        add_bevel_box(m, {-0.10f, 2.50f, -2.35f}, {0.92f, 0.28f, 0.12f}, 0.0f, 9, 0.84f); // Doorway lintel
-        // Rear (+Z = +2.35) with window bay [-0.8..0.8]
-        add_bevel_box(m, {-1.85f, 1.56f,  2.35f}, {1.02f, 1.22f, 0.12f}, 0.0f, 9, 0.84f);
-        add_bevel_box(m, { 1.85f, 1.56f,  2.35f}, {1.02f, 1.22f, 0.12f}, 0.0f, 9, 0.84f);
-        add_bevel_box(m, { 0.0f,  0.72f,  2.35f}, {0.88f, 0.38f, 0.12f}, 0.0f, 9, 0.84f);
-        add_bevel_box(m, { 0.0f,  2.48f,  2.35f}, {0.88f, 0.30f, 0.12f}, 0.0f, 9, 0.84f);
-        // West (-X = -2.85) & East (+X = +2.85) walls each with center window bay [-0.75..0.75]
+        // Lower knee-walls + upper lintel headers preserving doorway (-Z [-0.95..0.75]) and 4 glowing paned window bays!
+        add_log_wall({-1.90f, 1.56f, -2.35f}, {0.95f, 1.22f, 0.12f});
+        add_log_wall({ 1.80f, 0.72f, -2.35f}, {1.05f, 0.38f, 0.12f});
+        add_log_wall({ 1.80f, 2.48f, -2.35f}, {1.05f, 0.30f, 0.12f});
+        add_log_wall({ 0.95f, 1.56f, -2.35f}, {0.16f, 1.22f, 0.12f});
+        add_log_wall({ 2.65f, 1.56f, -2.35f}, {0.18f, 1.22f, 0.12f});
+        add_log_wall({-0.10f, 2.50f, -2.35f}, {0.92f, 0.28f, 0.12f});
+        add_log_wall({-1.85f, 1.56f,  2.35f}, {1.02f, 1.22f, 0.12f});
+        add_log_wall({ 1.85f, 1.56f,  2.35f}, {1.02f, 1.22f, 0.12f});
+        add_log_wall({ 0.0f,  0.72f,  2.35f}, {0.88f, 0.38f, 0.12f});
+        add_log_wall({ 0.0f,  2.48f,  2.35f}, {0.88f, 0.30f, 0.12f});
         for (float sx : {-2.85f, 2.85f}) {
-            add_bevel_box(m, {sx, 1.56f, -1.55f}, {0.12f, 1.22f, 0.82f}, 0.0f, 9, 0.84f);
-            add_bevel_box(m, {sx, 1.56f,  1.55f}, {0.12f, 1.22f, 0.82f}, 0.0f, 9, 0.84f);
-            add_bevel_box(m, {sx, 0.72f,  0.0f},  {0.12f, 0.38f, 0.78f}, 0.0f, 9, 0.84f);
-            add_bevel_box(m, {sx, 2.48f,  0.0f},  {0.12f, 0.30f, 0.78f}, 0.0f, 9, 0.84f);
+            add_log_wall({sx, 1.56f, -1.55f}, {0.12f, 1.22f, 0.82f});
+            add_log_wall({sx, 1.56f,  1.55f}, {0.12f, 1.22f, 0.82f});
+            add_log_wall({sx, 0.72f,  0.0f},  {0.12f, 0.38f, 0.78f});
+            add_log_wall({sx, 2.48f,  0.0f},  {0.12f, 0.30f, 0.78f});
         }
-        // Steep Snow-Dusted Timber Roof + Gable Triangles
+        // Glowing 2x2 paned cabin window glass quads (mat=14, sssWet=0.65 -> golden interior glow + dark mullions!)
+        auto add_window_glow = [&](Vec3 p0, Vec3 p1, Vec3 p2, Vec3 p3, Vec3 n) {
+            uint16_t w0 = m.push(p0, 1.0f, n, 0.15f, {0.0f, 0.0f}, 14, 0.65f);
+            uint16_t w1 = m.push(p1, 1.0f, n, 0.15f, {1.0f, 0.0f}, 14, 0.65f);
+            uint16_t w2 = m.push(p2, 1.0f, n, 0.15f, {1.0f, 1.0f}, 14, 0.65f);
+            uint16_t w3 = m.push(p3, 1.0f, n, 0.15f, {0.0f, 1.0f}, 14, 0.65f);
+            m.tri(w0, w1, w2); m.tri(w0, w2, w3); m.tri(w0, w2, w1); m.tri(w0, w3, w2);
+        };
+        add_window_glow({1.10f, 1.08f, -2.35f}, {2.48f, 1.08f, -2.35f}, {2.48f, 2.18f, -2.35f}, {1.10f, 2.18f, -2.35f}, {0,0,-1});
+        add_window_glow({-0.84f, 1.08f,  2.35f}, {0.84f, 1.08f,  2.35f}, {0.84f, 2.18f,  2.35f}, {-0.84f, 2.18f,  2.35f}, {0,0,1});
+        add_window_glow({-2.85f, 1.08f, -0.76f}, {-2.85f, 1.08f, 0.76f}, {-2.85f, 2.18f, 0.76f}, {-2.85f, 2.18f, -0.76f}, {-1,0,0});
+        add_window_glow({ 2.85f, 1.08f, -0.76f}, { 2.85f, 1.08f, 0.76f}, { 2.85f, 2.18f, 0.76f}, { 2.85f, 2.18f, -0.76f}, {1,0,0});
+        // Steep Snow-Dusted Timber Roof + Extended Front Porch Shed Roof + Pillowy Snow Overhang!
         for (float side : {-1.0f, 1.0f}) {
-            Vec3 e0{-3.45f, 2.66f, side * 2.95f}, e1{3.45f, 2.66f, side * 2.95f};
-            Vec3 r1{3.45f, 4.42f, 0.0f},         r0{-3.45f, 4.42f, 0.0f};
-            Vec3 nT = normalize3({0.0f, 2.95f, side * 1.76f});
+            float eave_z = (side < 0.0f) ? -3.65f : 2.95f;
+            float eave_y = (side < 0.0f) ? 2.52f : 2.66f;
+            Vec3 e0{-3.48f, eave_y, eave_z}, e1{3.48f, eave_y, eave_z};
+            Vec3 r1{3.48f, 4.44f, 0.0f},     r0{-3.48f, 4.44f, 0.0f};
+            Vec3 nT = normalize3({0.0f, std::abs(eave_z), side * (4.44f - eave_y)});
             Vec3 nB = nT * -1.0f;
-            uint16_t t0 = m.push(e0, 0.92f, nT, 0.80f, {0,0}, 3, 0.35f);
-            uint16_t t1 = m.push(e1, 0.92f, nT, 0.80f, {4,0}, 3, 0.35f);
-            uint16_t t2 = m.push(r1, 0.98f, nT, 0.80f, {4,2}, 3, 0.45f);
-            uint16_t t3 = m.push(r0, 0.98f, nT, 0.80f, {0,2}, 3, 0.45f);
+            uint16_t t0 = m.push(e0, 0.92f, nT, 0.82f, {0,0}, 3, 0.42f);
+            uint16_t t1 = m.push(e1, 0.92f, nT, 0.82f, {4,0}, 3, 0.42f);
+            uint16_t t2 = m.push(r1, 0.98f, nT, 0.82f, {4,2}, 3, 0.55f);
+            uint16_t t3 = m.push(r0, 0.98f, nT, 0.82f, {0,2}, 3, 0.55f);
             if (side > 0.0f) { m.tri(t0, t1, t2); m.tri(t0, t2, t3); }
             else             { m.tri(t0, t2, t1); m.tri(t0, t3, t2); }
-            uint16_t b0 = m.push(e0 + Vec3{0,-0.12f,0}, 0.45f, nB, 0.82f, {0,0}, 9, 0.0f);
-            uint16_t b1 = m.push(e1 + Vec3{0,-0.12f,0}, 0.45f, nB, 0.82f, {4,0}, 9, 0.0f);
-            uint16_t b2 = m.push(r1 + Vec3{0,-0.12f,0}, 0.45f, nB, 0.82f, {4,2}, 9, 0.0f);
-            uint16_t b3 = m.push(r0 + Vec3{0,-0.12f,0}, 0.45f, nB, 0.82f, {0,2}, 9, 0.0f);
+            uint16_t b0 = m.push(e0 + Vec3{0,-0.16f,0}, 0.45f, nB, 0.82f, {0,0}, 9, 0.0f);
+            uint16_t b1 = m.push(e1 + Vec3{0,-0.16f,0}, 0.45f, nB, 0.82f, {4,0}, 9, 0.0f);
+            uint16_t b2 = m.push(r1 + Vec3{0,-0.16f,0}, 0.45f, nB, 0.82f, {4,2}, 9, 0.0f);
+            uint16_t b3 = m.push(r0 + Vec3{0,-0.16f,0}, 0.45f, nB, 0.82f, {0,2}, 9, 0.0f);
             if (side > 0.0f) { m.tri(b0, b2, b1); m.tri(b0, b3, b2); }
             else             { m.tri(b0, b1, b2); m.tri(b0, b2, b3); }
+            // Snow lip across the eave and both rake edges, facing outward.
+            auto snow_edge = [&](Vec3 a, Vec3 b, Vec3 n) {
+                Vec3 down{0,-0.16f,0};
+                uint16_t v = m.push(a, 0.92f, n, 0.9f, {0,0}, 3, 0.42f);
+                m.push(b, 0.92f, n, 0.9f, {2,0}, 3, 0.42f);
+                m.push(b + down, 0.50f, n, 0.9f, {2,0.1f}, 3, 0.42f);
+                m.push(a + down, 0.50f, n, 0.9f, {0,0.1f}, 3, 0.42f);
+                m.tri(v,v+1,v+2); m.tri(v,v+2,v+3);
+            };
+            if (side < 0) {
+                snow_edge(e0,e1,{0,0,-1});
+                snow_edge(e1,r1,{1,0,0});
+                snow_edge(r0,e0,{-1,0,0});
+            } else {
+                snow_edge(e1,e0,{0,0,1});
+                snow_edge(r1,e1,{1,0,0});
+                snow_edge(e0,r0,{-1,0,0});
+            }
         }
+        // Exposed weathered timber eave fascia boards under the snow roof cap + attic gable window!
+        add_bevel_box(m, {0.0f, 2.30f, -3.62f}, {3.48f, 0.075f, 0.06f}, 0.0f, 9, 0.88f);
+        add_bevel_box(m, {0.0f, 2.44f,  2.92f}, {3.48f, 0.075f, 0.06f}, 0.0f, 9, 0.88f);
+        add_window_glow({ 2.86f, 3.18f, -0.28f}, { 2.86f, 3.18f, 0.28f}, { 2.86f, 3.68f, 0.28f}, { 2.86f, 3.68f, -0.28f}, { 1,0,0});
+        add_window_glow({-2.86f, 3.18f, -0.28f}, {-2.86f, 3.18f, 0.28f}, {-2.86f, 3.68f, 0.28f}, {-2.86f, 3.68f, -0.28f}, {-1,0,0});
         for (float sx : {-2.85f, 2.85f}) {
             Vec3 gn{sx > 0 ? 1.0f : -1.0f, 0.0f, 0.0f};
             uint16_t g0 = m.push({sx, 2.75f, -2.35f}, 0.75f, gn, 0.85f, {0,0}, 9, 0.0f);
@@ -796,6 +911,7 @@ void MeshArchetypeStore::init_gl() {
     // 7b-3. Window Barricade Planks (up to 8 instanced window shutters + pine resin/spear rack markers)
     {
         RawBuilder m;
+        m.model_scale = HeightClipmap::LANDMARK_SCALE;
         for (float py : {-0.26f, 0.0f, 0.26f}) {
             add_bevel_box(m, {0.0f, py, 0.0f}, {0.76f, 0.095f, 0.045f}, 0.0f, 9, 0.86f);
         }
@@ -960,38 +1076,56 @@ void MeshArchetypeStore::init_gl() {
 
     // 10. 16 Radial 360 Layered Mountain Rims (295-485m, zero paper sawtooth rings when flying high!)
     constexpr int WEDGE_N = 16;
+    // Keep the existing 96 triangles per wedge, split evenly between ridges and trees.
+    constexpr int ridge_steps = 6, trees_per_row = 24;
+    static_assert(4 * 2 * ridge_steps + 2 * trees_per_row == 96);
     constexpr float kRidgeR[4] = {295, 350, 415, 485};
+    RawBuilder horizon;
     for (int w = 0; w < WEDGE_N; ++w) {
-        RawBuilder m;
+        auto& m = horizon;
+        const size_t first = m.indices.size();
         float a0 = static_cast<float>(w) / WEDGE_N * 6.283185f, a1 = static_cast<float>(w + 1) / WEDGE_N * 6.283185f;
         float mid = (a0 + a1) * 0.5f;
         for (int r = 0; r < 4; ++r) {
             uint16_t b = static_cast<uint16_t>(m.verts.size());
-            for (int s = 0; s <= 12; ++s) {
-                float tf = static_cast<float>(s) / 12.0f, ang = a0 + (a1 - a0) * tf;
+            for (int s = 0; s <= ridge_steps; ++s) {
+                float tf = static_cast<float>(s) / ridge_steps, ang = a0 + (a1 - a0) * tf;
                 float wx = std::sin(ang) * kRidgeR[r], wz = -std::cos(ang) * kRidgeR[r];
                 float ridge_n = fbm2(std::sin(ang) * 4.5f + r * 2.1f, std::cos(ang) * 4.5f - r * 1.6f, 3);
                 float rh = 6.0f + static_cast<float>(r) * 5.0f + ridge_n * (18.0f + r * 10.0f) + std::max(0.0f, std::sin(ang * 2.0f + 0.55f)) * (10.0f + r * 4.5f);
                 m.push({wx, -80.0f, wz}, 0.40f, {std::sin(ang), 0.65f, -std::cos(ang)}, static_cast<float>(r) * 0.28f, {tf, 1.0f}, 12, 0.0f);
                 m.push({wx, rh, wz},     0.95f, {std::sin(ang), 0.92f, -std::cos(ang)}, static_cast<float>(r) * 0.28f, {tf, 0.0f}, 12, 0.0f);
             }
-            for (int s = 0; s < 12; ++s) { uint16_t i0 = b + s * 2; m.tri(i0, i0+2, i0+1); m.tri(i0+1, i0+2, i0+3); }
+            for (int s = 0; s < ridge_steps; ++s) { uint16_t i0 = b + s * 2; m.tri(i0, i0+2, i0+1); m.tri(i0+1, i0+2, i0+3); }
+        }
+        for (int row = 0; row < 2; ++row) {
+            for (int t = 0; t < trees_per_row; ++t) {
+                const int id = (row * WEDGE_N + w) * trees_per_row + t;
+                const float u = (t + 0.25f + row * 0.5f + (hash2u(id, 11)-0.5f)*0.90f) / trees_per_row;
+                const float angle = a0 + (a1-a0)*u;
+                const float radius = 149.0f + row*28.0f + hash2u(id, 22)*21.0f;
+                const float height = 7.5f + 6.5f*hash2u(id, 33) + 2.8f*std::sin(angle*13.0f + row);
+                const float width = (0.16f + 0.08f*hash2u(id, 44)) * height;
+                const float x = std::sin(angle)*radius, z = -std::cos(angle)*radius;
+                // All three vertices sample one root. UV.x offsets the two feet tangentially.
+                const uint16_t k = static_cast<uint16_t>(m.verts.size());
+                for (float edge : {-1.0f, 0.0f, 1.0f}) {
+                    const bool tip = edge == 0.0f;
+                    m.push({x, tip ? height : -3.0f, z}, tip ? 0.96f : 0.32f,
+                           {std::cos(angle),0,std::sin(angle)}, row ? -0.67f : -0.39f,
+                           {width*edge,tip ? 1.0f : 0.0f}, 12, 0.0f);
+                }
+                m.tri(k,k+1,k+2);
+            }
         }
         HorizonWedgeMesh hw{};
         hw.dir_x = std::sin(mid); hw.dir_z = -std::cos(mid);
-        hw.tris = m.tris; hw.index_count = static_cast<GLsizei>(m.indices.size());
-        glGenVertexArrays(1, &hw.vao); glBindVertexArray(hw.vao);
-        glGenBuffers(1, &hw.vbo); glBindBuffer(GL_ARRAY_BUFFER, hw.vbo);
-        glBufferData(GL_ARRAY_BUFFER, m.verts.size() * sizeof(QuantVertex20), m.verts.data(), GL_STATIC_DRAW);
-        glEnableVertexAttribArray(0); glVertexAttribPointer(0, 4, GL_HALF_FLOAT, GL_FALSE, sizeof(QuantVertex20), reinterpret_cast<void*>(0));
-        glEnableVertexAttribArray(1); glVertexAttribPointer(1, 4, GL_BYTE, GL_TRUE, sizeof(QuantVertex20), reinterpret_cast<void*>(8));
-        glEnableVertexAttribArray(2); glVertexAttribPointer(2, 2, GL_UNSIGNED_SHORT, GL_TRUE, sizeof(QuantVertex20), reinterpret_cast<void*>(12));
-        glEnableVertexAttribArray(3); glVertexAttribIPointer(3, 4, GL_UNSIGNED_BYTE, sizeof(QuantVertex20), reinterpret_cast<void*>(16));
-        glGenBuffers(1, &hw.ibo); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, hw.ibo);
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER, m.indices.size() * sizeof(uint16_t), m.indices.data(), GL_STATIC_DRAW);
-        glBindVertexArray(0);
+        hw.index_count = static_cast<GLsizei>(m.indices.size() - first);
+        hw.tris = hw.index_count / 3;
         horizon_wedges.push_back(hw);
     }
+
+    upload_batch(horizon_batch, horizon);
 
     // 11. Screen-Space Volumetric Sun Shafts placeholder (unused buffer removed cleanly -> zero broken floor blades!)
     {
@@ -1069,17 +1203,7 @@ void MeshArchetypeStore::init_gl() {
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, base.ibo);
         glBindVertexArray(0);
     };
-    make_shadow_vao(shadow_crown_cone, 0, 64, shadow_core_vao, shadow_tree_inst_vbo);
-    // shadow_trunk_vao shares shadow_tree_inst_vbo cleanly (same 32 tree instances!)
-    glGenVertexArrays(1, &shadow_trunk_vao);
-    glBindVertexArray(shadow_trunk_vao);
-    glBindBuffer(GL_ARRAY_BUFFER, lod0_trunk_3d.vbo);
-    glEnableVertexAttribArray(0); glVertexAttribPointer(0, 4, GL_HALF_FLOAT, GL_FALSE, sizeof(QuantVertex20), reinterpret_cast<void*>(0));
-    glEnableVertexAttribArray(3); glVertexAttribIPointer(3, 4, GL_UNSIGNED_BYTE, sizeof(QuantVertex20), reinterpret_cast<void*>(16));
-    glBindBuffer(GL_ARRAY_BUFFER, shadow_tree_inst_vbo);
-    glEnableVertexAttribArray(4); glVertexAttribPointer(4, 4, GL_FLOAT, GL_FALSE, 16, reinterpret_cast<void*>(0)); glVertexAttribDivisor(4, 1);
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, lod0_trunk_3d.ibo);
-    glBindVertexArray(0);
+    make_shadow_vao(shadow_tree, 0, 64, shadow_core_vao, shadow_tree_inst_vbo);
     make_shadow_vao(rock_voronoi, 0, 64, shadow_rock_vao, shadow_rock_inst_vbo);
     auto make_shared_shadow = [](const StaticInstancedMesh& base, GLuint& out_vao) {
         glGenVertexArrays(1, &out_vao);
@@ -1098,11 +1222,11 @@ void MeshArchetypeStore::init_gl() {
 }
 
 void MeshArchetypeStore::destroy_gl() {
-    for (auto& s : terrain_sectors) s.destroy();
-    for (auto& h : horizon_wedges) h.destroy();
+    terrain_batch.destroy();
+    horizon_batch.destroy();
     terrain_sectors.clear(); horizon_wedges.clear();
     river_strip.destroy();
-    trunk_sdf.destroy(); lod0_trunk_3d.destroy(); lod0_core.destroy(); lod0_twig_card.destroy(); lod1_crown.destroy(); shadow_crown_cone.destroy();
+    trunk_sdf.destroy(); lod0_trunk_3d.destroy(); lod0_core.destroy(); lod0_twig_card.destroy(); lod1_crown.destroy(); shadow_tree.destroy();
     lod2_spire.destroy(); rock_voronoi.destroy(); camp_bevel.destroy(); watchtower_mesh.destroy(); cabin_mesh.destroy();
     window_board_mesh.destroy(); marker_mesh.destroy(); carcass_mesh.destroy(); survivor_mesh.destroy(); bridge_mesh.destroy(); water_disc.destroy();
     contact_decal.destroy(); footprint_decal.destroy(); weather_shafts.destroy();
@@ -1111,7 +1235,6 @@ void MeshArchetypeStore::destroy_gl() {
     if (grass_inst_vbo) { glDeleteBuffers(1, &grass_inst_vbo); grass_inst_vbo = 0; }
     if (grass_ibo) { glDeleteBuffers(1, &grass_ibo); grass_ibo = 0; }
     if (shadow_core_vao) { glDeleteVertexArrays(1, &shadow_core_vao); shadow_core_vao = 0; }
-    if (shadow_trunk_vao) { glDeleteVertexArrays(1, &shadow_trunk_vao); shadow_trunk_vao = 0; }
     if (shadow_rock_vao) { glDeleteVertexArrays(1, &shadow_rock_vao); shadow_rock_vao = 0; }
     if (shadow_tower_vao) { glDeleteVertexArrays(1, &shadow_tower_vao); shadow_tower_vao = 0; }
     if (shadow_bridge_vao) { glDeleteVertexArrays(1, &shadow_bridge_vao); shadow_bridge_vao = 0; }

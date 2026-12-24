@@ -21,6 +21,7 @@ public:
     static constexpr float SPAN = 384.0f; // 1.5m/texel bilinear height & normal clipmap covering full 19x19 cells!
     static constexpr float WATER_Y = 7.72f;
     static constexpr float RIVER_Y = 4.20f;
+    static constexpr float LANDMARK_SCALE = 1.25992105f; // cube root of two
     static constexpr float TOWER_X = 12.0f;
     static constexpr float TOWER_Z = -3.0f;
     static constexpr float TOWER_BASE_Y = 6.60f;
@@ -45,12 +46,20 @@ public:
     static float terrain_height(float wx, float wz);
     static Vec3 terrain_normal(float wx, float wz);
 
+    struct Snapshot {
+        float min_x = -99999.0f;
+        float min_z = -99999.0f;
+        std::vector<uint8_t> rgba_bytes;
+        float sample(float wx, float wz) const;
+    };
+
     void init_gl();
     void destroy_gl();
     // Incremental scroll update (shifts cached rows/cols & computes only uncovered edge strip ~3% work!)
     void update(float cam_wx, float cam_wz);
     // O(1) CPU cached height lookup (avoids hundreds of fbm2 evals inside Hi-Z!)
     float sample_cached(float wx, float wz) const;
+    void take_snapshot(Snapshot& out) const;
 
     GLuint texture() const { return tex_; }
     float min_x() const { return min_x_; }

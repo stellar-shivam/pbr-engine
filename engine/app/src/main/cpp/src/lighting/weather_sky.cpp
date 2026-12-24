@@ -39,12 +39,12 @@ void WeatherSkySystem::step(float dt_sec, float time_sec, float sun_elev_deg, We
     float day_t = 1.0f - night_t;
 
     float storm_dim = (weather == WeatherState::Blizzard) ? 0.34f : (weather == WeatherState::FreezingFog ? 0.46f : 1.0f);
-    Vec3 d_sun = {(2.45f + golden_t * 0.65f) * storm_dim, (1.32f + (1.0f - golden_t) * 0.78f) * storm_dim, (0.52f + (1.0f - golden_t) * 1.18f) * storm_dim};
-    Vec3 d_top = {(0.50f * golden_t + 0.30f) * (0.65f + 0.35f * storm_dim), (0.38f * golden_t + 0.42f) * (0.7f + 0.3f * storm_dim), 0.46f * golden_t + 0.62f};
-    Vec3 d_hor = {1.42f * storm_dim + (1.0f - storm_dim) * 0.62f, (0.56f + (1.0f - golden_t) * 0.25f) * storm_dim + (1.0f - storm_dim) * 0.66f, (0.20f + (1.0f - golden_t) * 0.42f) * storm_dim + (1.0f - storm_dim) * 0.76f};
-    Vec3 d_shSky = {0.24f + (1.0f - golden_t) * 0.14f, 0.40f + (1.0f - golden_t) * 0.14f, 0.78f};
-    Vec3 d_shGnd = {0.16f, 0.24f, 0.44f};
-    Vec3 d_shBnc = {0.62f * storm_dim, 0.36f * storm_dim, 0.22f * storm_dim};
+    Vec3 d_sun = {(2.95f + golden_t * 1.15f) * storm_dim, (1.68f + (1.0f - golden_t) * 0.72f) * storm_dim, (0.76f + (1.0f - golden_t) * 1.24f) * storm_dim};
+    Vec3 d_top = {(0.40f * golden_t + 0.28f) * (0.65f + 0.35f * storm_dim), (0.44f * golden_t + 0.42f) * (0.7f + 0.3f * storm_dim), 0.56f * golden_t + 0.64f};
+    Vec3 d_hor = {1.58f * storm_dim + (1.0f - storm_dim) * 0.62f, (0.78f + (1.0f - golden_t) * 0.22f) * storm_dim + (1.0f - storm_dim) * 0.66f, (0.44f + (1.0f - golden_t) * 0.42f) * storm_dim + (1.0f - storm_dim) * 0.76f};
+    Vec3 d_shSky = {0.20f + (1.0f - golden_t) * 0.14f, 0.36f + (1.0f - golden_t) * 0.16f, 0.80f};
+    Vec3 d_shGnd = {0.11f, 0.19f, 0.38f};
+    Vec3 d_shBnc = {0.58f * storm_dim, 0.36f * storm_dim, 0.26f * storm_dim};
 
     Vec3 n_sun = {0.32f, 0.46f, 0.86f};
     Vec3 n_top = {0.02f, 0.04f, 0.10f};
@@ -60,14 +60,28 @@ void WeatherSkySystem::step(float dt_sec, float time_sec, float sun_elev_deg, We
     state_.sh_sky = mix3(d_shSky, n_shSky, night_t);
     state_.sh_ground = mix3(d_shGnd, n_shGnd, night_t);
     state_.sh_bounce = mix3(d_shBnc, n_shBnc, night_t);
+    if (weather == WeatherState::ClearFrost) {
+        float low = day_t * smoothstepf((13.0f - sun_elev_deg) / 9.0f);
+        state_.sh_sky = mix3(state_.sh_sky, {0.23f, 0.30f, 0.43f}, low);
+        state_.sun_col = mix3(state_.sun_col, {4.1f, 2.65f, 1.61f}, low);
+        state_.horizon_col = mix3(state_.horizon_col, {1.36f, 0.88f, 0.56f}, low);
+    }
     state_.night_aurora = night_t;
+    if (weather == WeatherState::FreezingFog) {
+        float dusk = smoothstepf((10.0f - sun_elev_deg) / 10.0f);
+        state_.sun_col = mix3(state_.sun_col, {0.16f, 0.21f, 0.29f}, dusk);
+        state_.sky_top = mix3(state_.sky_top, {0.05f, 0.10f, 0.17f}, dusk);
+        state_.horizon_col = mix3(state_.horizon_col, {0.12f, 0.19f, 0.29f}, dusk);
+        state_.sh_sky = mix3(state_.sh_sky, {0.095f, 0.16f, 0.245f}, dusk);
+        state_.sh_ground = mix3(state_.sh_ground, {0.03f, 0.055f, 0.085f}, dusk);
+    }
 
     state_.cloud_cover = (weather == WeatherState::ClearFrost) ? (0.46f * day_t + 0.34f * night_t) :
                          (weather == WeatherState::LightSnow ? 0.72f :
                          (weather == WeatherState::AuroraNight ? 0.30f : 0.90f));
     state_.wetness = (weather == WeatherState::FreezingFog) ? 0.52f : 0.18f;
-    state_.fog_start = (weather == WeatherState::Blizzard) ? 11.0f : (weather == WeatherState::FreezingFog ? 16.0f : (weather == WeatherState::LightSnow ? 42.0f : 72.0f));
-    state_.fog_end = (weather == WeatherState::Blizzard) ? 64.0f : (weather == WeatherState::FreezingFog ? 92.0f : (weather == WeatherState::LightSnow ? 210.0f : 355.0f));
+    state_.fog_start = (weather == WeatherState::Blizzard) ? 11.0f : (weather == WeatherState::FreezingFog ? 3.0f : (weather == WeatherState::LightSnow ? 42.0f : 72.0f));
+    state_.fog_end = (weather == WeatherState::Blizzard) ? 64.0f : (weather == WeatherState::FreezingFog ? 49.0f : (weather == WeatherState::LightSnow ? 210.0f : 355.0f));
     state_.particle_intensity = (weather == WeatherState::Blizzard) ? 1.0f : (weather == WeatherState::LightSnow ? 0.38f : 0.0f);
 
     state_.ambient_temp_c = (weather == WeatherState::Blizzard) ? -29.0f : (weather == WeatherState::AuroraNight ? -25.0f : (weather == WeatherState::ClearFrost ? -18.0f : (weather == WeatherState::LightSnow ? -12.0f : -9.0f)));

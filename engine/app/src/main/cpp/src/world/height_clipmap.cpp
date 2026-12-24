@@ -63,21 +63,21 @@ bool HeightClipmap::eval_bridge_walk(float wx, float wz, float cur_feet_y, bool 
 }
 
 bool HeightClipmap::eval_tower_walk(float wx, float wz, float cur_feet_y, bool stay_on_tower, float& out_floor_y, float& out_nx, float& out_nz) {
-    float lx = wx - TOWER_X;
-    float lz = wz - TOWER_Z;
+    float lx = (wx - TOWER_X) / LANDMARK_SCALE;
+    float lz = (wz - TOWER_Z) / LANDMARK_SCALE;
     constexpr float kPostPos[4][2] = {{-2.05f, -2.05f}, {2.05f, -2.05f}, {-2.05f, 2.05f}, {2.05f, 2.05f}};
     for (const auto& pp : kPostPos) {
         float px = lx - pp[0], pz = lz - pp[1];
         float d2 = px * px + pz * pz;
         constexpr float minR = 0.52f;
-        if (d2 < minR * minR && d2 > 1e-6f && cur_feet_y < TOWER_BASE_Y + 13.0f) {
+        if (d2 < minR * minR && d2 > 1e-6f && cur_feet_y < TOWER_BASE_Y + LANDMARK_SCALE * 13.0f) {
             float d = std::sqrt(d2);
             lx = pp[0] + (px / d) * minR;
             lz = pp[1] + (pz / d) * minR;
         }
     }
 
-    float lh = cur_feet_y - TOWER_BASE_Y;
+    float lh = (cur_feet_y - TOWER_BASE_Y) / LANDMARK_SCALE;
     // Block walking sideways through bottom perimeter guardrails from outside (only South entrance x in [-1.65, -0.05] is open!)
     if (!stay_on_tower && lh < 0.70f && std::abs(lx) < 2.38f && std::abs(lz) < 2.38f) {
         bool in_entry = (lx >= -1.65f && lx <= -0.05f && lz > 0.65f);
@@ -86,15 +86,15 @@ bool HeightClipmap::eval_tower_walk(float wx, float wz, float cur_feet_y, bool s
             float d_n = 2.38f - std::abs(lz);
             if (d_e < d_n) lx = (lx >= 0.0f) ? 2.38f : -2.38f;
             else lz = (lz >= 0.0f && lx > -0.05f) ? 2.38f : -2.38f;
-            out_nx = TOWER_X + lx;
-            out_nz = TOWER_Z + lz;
+            out_nx = TOWER_X + lx * LANDMARK_SCALE;
+            out_nz = TOWER_Z + lz * LANDMARK_SCALE;
             return false;
         }
     }
 
     if (!stay_on_tower && (std::abs(lx) > 2.48f || std::abs(lz) > 2.65f)) {
-        out_nx = TOWER_X + lx;
-        out_nz = TOWER_Z + lz;
+        out_nx = TOWER_X + lx * LANDMARK_SCALE;
+        out_nz = TOWER_Z + lz * LANDMARK_SCALE;
         return false;
     }
 
@@ -102,14 +102,14 @@ bool HeightClipmap::eval_tower_walk(float wx, float wz, float cur_feet_y, bool s
         bool in_hatch = (lx >= -1.52f && lx <= -0.15f && lz >= -1.05f && lz <= 1.15f);
         if (in_hatch && lh < 13.05f) {
             float t = clampf((1.15f - lz) / 2.30f, 0.0f, 1.0f);
-            out_floor_y = TOWER_BASE_Y + 10.60f + t * 2.65f;
+            out_floor_y = TOWER_BASE_Y + LANDMARK_SCALE * (10.60f + t * 2.65f);
         } else {
-            out_floor_y = TOWER_BASE_Y + 13.25f;
+            out_floor_y = TOWER_BASE_Y + LANDMARK_SCALE * (13.25f);
             lx = clampf(lx, -2.14f, 2.14f);
             lz = clampf(lz, -2.14f, 2.14f);
         }
-        out_nx = TOWER_X + lx;
-        out_nz = TOWER_Z + lz;
+        out_nx = TOWER_X + lx * LANDMARK_SCALE;
+        out_nz = TOWER_Z + lz * LANDMARK_SCALE;
         return true;
     }
 
@@ -148,34 +148,34 @@ bool HeightClipmap::eval_tower_walk(float wx, float wz, float cur_feet_y, bool s
     }
 
     if (best_y < -500.0f) {
-        out_nx = TOWER_X + lx;
-        out_nz = TOWER_Z + lz;
+        out_nx = TOWER_X + lx * LANDMARK_SCALE;
+        out_nz = TOWER_Z + lz * LANDMARK_SCALE;
         return false;
     }
     if (best_y > 0.55f) {
         lx = clampf(lx, -1.82f, 1.82f);
         lz = clampf(lz, -1.94f, 1.94f);
     }
-    out_floor_y = TOWER_BASE_Y + best_y;
-    out_nx = TOWER_X + lx;
-    out_nz = TOWER_Z + lz;
+    out_floor_y = TOWER_BASE_Y + LANDMARK_SCALE * (best_y);
+    out_nx = TOWER_X + lx * LANDMARK_SCALE;
+    out_nz = TOWER_Z + lz * LANDMARK_SCALE;
     return true;
 }
 
 bool HeightClipmap::is_inside_cabin(float wx, float wz, float wy) {
-    float lx = wx - CABIN_X;
-    float lz = wz - CABIN_Z;
+    float lx = (wx - CABIN_X) / LANDMARK_SCALE;
+    float lz = (wz - CABIN_Z) / LANDMARK_SCALE;
     return std::abs(lx) < 2.85f && std::abs(lz) < 2.35f &&
-           wy >= CABIN_BASE_Y - 0.25f && wy <= CABIN_BASE_Y + 3.60f;
+           wy >= CABIN_BASE_Y - 0.25f && wy <= CABIN_BASE_Y + LANDMARK_SCALE * 3.60f;
 }
 
 bool HeightClipmap::eval_cabin_walk(float wx, float wz, float cur_feet_y, bool stay_in_cabin, float& out_floor_y, float& out_nx, float& out_nz) {
-    float lx = wx - CABIN_X;
-    float lz = wz - CABIN_Z;
+    float lx = (wx - CABIN_X) / LANDMARK_SCALE;
+    float lz = (wz - CABIN_Z) / LANDMARK_SCALE;
     constexpr float kHalfW = 2.90f, kHalfD = 2.40f;
     // South-West doorway cutout along front (-Z) wall: lx in [-0.95, 0.75]
     bool in_door = (lx >= -0.95f && lx <= 0.75f);
-    if (cur_feet_y > CABIN_BASE_Y + 3.1f) {
+    if (cur_feet_y > CABIN_BASE_Y + LANDMARK_SCALE * 3.1f) {
         out_nx = wx; out_nz = wz;
         return false;
     }
@@ -191,8 +191,8 @@ bool HeightClipmap::eval_cabin_walk(float wx, float wz, float cur_feet_y, bool s
                 float dz_wall = (kHalfD + 0.26f) - std::abs(lz);
                 if (dx_wall < dz_wall) lx = (lx >= 0.0f) ? (kHalfW + 0.26f) : -(kHalfW + 0.26f);
                 else if (lz >= 0.0f || !in_door) lz = (lz >= 0.0f) ? (kHalfD + 0.26f) : -(kHalfD + 0.26f);
-                out_nx = CABIN_X + lx;
-                out_nz = CABIN_Z + lz;
+                out_nx = CABIN_X + lx * LANDMARK_SCALE;
+                out_nz = CABIN_Z + lz * LANDMARK_SCALE;
                 return false;
             }
         } else {
@@ -202,9 +202,9 @@ bool HeightClipmap::eval_cabin_walk(float wx, float wz, float cur_feet_y, bool s
     } else {
         // Inside cabin: confine smoothly inside walls unless stepping cleanly out doorway
         if (lz < -kHalfD + 0.22f && in_door && lz < -kHalfD - 0.15f) {
-            out_floor_y = CABIN_BASE_Y + 0.14f;
-            out_nx = CABIN_X + lx;
-            out_nz = CABIN_Z + lz;
+            out_floor_y = CABIN_BASE_Y + LANDMARK_SCALE * (0.14f);
+            out_nx = CABIN_X + lx * LANDMARK_SCALE;
+            out_nz = CABIN_Z + lz * LANDMARK_SCALE;
             return false;
         }
         lx = clampf(lx, -kHalfW + 0.35f, kHalfW - 0.35f);
@@ -218,9 +218,9 @@ bool HeightClipmap::eval_cabin_walk(float wx, float wz, float cur_feet_y, bool s
             lz = 1.15f + (sdz / sd) * 0.85f;
         }
     }
-    out_floor_y = CABIN_BASE_Y + 0.34f;
-    out_nx = CABIN_X + lx;
-    out_nz = CABIN_Z + lz;
+    out_floor_y = CABIN_BASE_Y + LANDMARK_SCALE * (0.34f);
+    out_nx = CABIN_X + lx * LANDMARK_SCALE;
+    out_nz = CABIN_Z + lz * LANDMARK_SCALE;
     return true;
 }
 
@@ -284,15 +284,24 @@ float apply_river_channel(float x, float z, float cur_h) {
 float apply_tower_pad(float x, float z, float cur_h) {
     float d = std::hypot(x - HeightClipmap::TOWER_X, z - HeightClipmap::TOWER_Z);
     if (d >= 9.6f) return cur_h;
-    float t = smoothstepf((9.6f - d) / 5.4f);
+    float t = smoothstepf((9.6f - d) / 4.2f);
     return cur_h + (HeightClipmap::TOWER_BASE_Y - cur_h) * t;
 }
 
 float apply_cabin_pad(float x, float z, float cur_h) {
-    float d = std::hypot(x - HeightClipmap::CABIN_X, z - HeightClipmap::CABIN_Z);
-    if (d >= 8.5f) return cur_h;
-    float t = smoothstepf((8.5f - d) / 4.2f);
-    return cur_h + (HeightClipmap::CABIN_BASE_Y - cur_h) * t;
+    const float dx = x - HeightClipmap::CABIN_X, dz = z - HeightClipmap::CABIN_Z;
+    const float d2 = dx * dx + dz * dz;
+    if (d2 >= 8.5f * 8.5f) return cur_h;
+    const float t = smoothstepf((8.5f - std::sqrt(d2)) / 3.0f);
+    const float pad = cur_h + (HeightClipmap::CABIN_BASE_Y - cur_h) * t;
+
+    // Broad lee drifts survive the 1.5 m height grid. Keep the porch approach clear.
+    const float wall = std::max(std::abs(dx) - 3.05f, std::abs(dz) - 2.55f);
+    const float entry = smoothstepf((-dz - 1.0f) * 0.8f) *
+                        (1.0f - smoothstepf((std::abs(dx + 0.10f) - 1.55f) * 0.75f));
+    const float skirt = std::max(0.0f, 1.0f - (wall - 0.18f) * (wall - 0.18f) * 0.28f);
+    const float drift = 0.19f + 0.10f * smoothstepf((dz + 1.8f) * 0.45f);
+    return pad + drift * skirt * skirt * (1.0f - entry) * t;
 }
 } // namespace
 
@@ -300,6 +309,16 @@ float HeightClipmap::terrain_height(float x, float z) {
     float h = terrain_base(x, z);
     h = apply_river_channel(x, z, h);
     h = apply_tower_pad(x, z, h);
+    // Accumulation beside the clearing trail, shared by collision, decals and rendering.
+    if (x > -5.0f && x < 4.0f && z > 9.0f && z < 30.0f) {
+        const float phase = std::sin((25.0f - z) * 0.14f);
+        const float lateral = x + 0.8f - phase * 0.9f;
+        const float shoulder = std::abs(lateral) - 1.75f;
+        const float mound = std::max(0.0f, 1.0f - 0.48f * shoulder * shoulder);
+        const float edge = smoothstepf((z - 9.0f) * 0.22f) * smoothstepf((30.0f - z) * 0.25f);
+        const float trough = std::max(0.0f, 1.0f - lateral * lateral);
+        h += edge * ((0.27f + lateral * phase * 0.046f) * mound * mound - 0.07f * trough * trough);
+    }
     h = apply_cabin_pad(x, z, h);
     if (std::abs(x + 5.2f) < 12.0f && std::abs(z - 6.2f) < 10.0f) {
         h = apply_pond_basin(x, z, -5.2f, 6.2f, WATER_Y, 3.8f, h);
@@ -339,6 +358,23 @@ void HeightClipmap::destroy_gl() {
     if (tex_) { glDeleteTextures(1, &tex_); tex_ = 0; }
     min_x_ = -99999.0f;
     min_z_ = -99999.0f;
+}
+
+float HeightClipmap::Snapshot::sample(float wx, float wz) const {
+    if (rgba_bytes.empty() || min_x < -90000.0f) return HeightClipmap::terrain_height(wx, wz);
+    constexpr float TEXEL_M = SPAN / static_cast<float>(SIZE);
+    int ix = static_cast<int>(std::floor((wx - min_x) / TEXEL_M));
+    int iz = static_cast<int>(std::floor((wz - min_z) / TEXEL_M));
+    if (ix < 0 || ix >= SIZE || iz < 0 || iz >= SIZE) return HeightClipmap::terrain_height(wx, wz);
+    int idx = (iz * SIZE + ix) * 4;
+    uint16_t hq = (static_cast<uint16_t>(rgba_bytes[idx + 0]) << 8u) | static_cast<uint16_t>(rgba_bytes[idx + 1]);
+    return (static_cast<float>(hq) / 65535.0f) * 128.0f - 32.0f;
+}
+
+void HeightClipmap::take_snapshot(Snapshot& out) const {
+    out.min_x = min_x_;
+    out.min_z = min_z_;
+    out.rgba_bytes = rgba_bytes_;
 }
 
 float HeightClipmap::sample_cached(float wx, float wz) const {

@@ -15,7 +15,7 @@ public:
     static constexpr int NUM_ANIMALS = 108;
     static constexpr int NUM_SPLINES = 12;
     static constexpr int SPLINE_PTS = 8;
-    static constexpr int VAT_W = 256;      // >= caribou vertex count
+    static constexpr int VAT_W = 512;      // >= sculpted deer vertex count (~400 verts)
     static constexpr int VAT_CLIPS = 4;    // 0:Graze, 1:Walk, 2:Trot, 3:Stampede
     static constexpr int VAT_FRAMES = 16;  // 16 keyframes per clip -> 64 rows RGBA16F (~131 KB VRAM)
     static constexpr int VAT_H = VAT_CLIPS * VAT_FRAMES;

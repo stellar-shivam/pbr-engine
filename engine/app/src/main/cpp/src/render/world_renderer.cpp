@@ -135,14 +135,14 @@ void WorldRenderer::destroy_refl_fbo() {
 }
 
 bool WorldRenderer::init(GlContext& gl_ctx, AAssetManager* /*asset_mgr*/) {
-    prog_world_   = gl_ctx.compile_or_load_program("world_v20", shaders::kVS_World, shaders::kFS_World);
-    prog_cutout_  = gl_ctx.compile_or_load_program("cutout_v8", shaders::kVS_World, shaders::kFS_CutoutTwig);
-    prog_depth_   = gl_ctx.compile_or_load_program("depth_v4", shaders::kVS_DepthHero, shaders::kFS_DepthEmpty);
-    prog_decal_   = gl_ctx.compile_or_load_program("decal_v5", shaders::kVS_ContactDecal, shaders::kFS_ContactDecal);
-    prog_sky_     = gl_ctx.compile_or_load_program("sky_v4", shaders::kVS_Fullscreen, shaders::kFS_SkyClouds);
-    prog_weather_ = gl_ctx.compile_or_load_program("weather_v8", shaders::kVS_Weather, shaders::kFS_Weather);
+    prog_world_   = gl_ctx.compile_or_load_program("world_v63", shaders::kVS_World, shaders::kFS_World);
+    prog_cutout_  = gl_ctx.compile_or_load_program("cutout_v32", shaders::kVS_World, shaders::kFS_CutoutTwig);
+    prog_depth_   = gl_ctx.compile_or_load_program("depth_v5", shaders::kVS_DepthHero, shaders::kFS_DepthEmpty);
+    prog_decal_   = gl_ctx.compile_or_load_program("decal_v10", shaders::kVS_ContactDecal, shaders::kFS_ContactDecal);
+    prog_sky_     = gl_ctx.compile_or_load_program("sky_v9", shaders::kVS_Fullscreen, shaders::kFS_SkyClouds);
+    prog_weather_ = gl_ctx.compile_or_load_program("weather_v9", shaders::kVS_Weather, shaders::kFS_Weather);
     prog_shafts_  = gl_ctx.compile_or_load_program("shafts_v5", shaders::kVS_SunShafts, shaders::kFS_SunShafts);
-    prog_post_    = gl_ctx.compile_or_load_program("post_v3", shaders::kVS_Fullscreen, shaders::kFS_PostMotion);
+    prog_post_    = gl_ctx.compile_or_load_program("post_v5", shaders::kVS_Fullscreen, shaders::kFS_PostMotion);
     prog_hud_     = gl_ctx.compile_or_load_program("hud_v8", shaders::kVS_Hud, shaders::kFS_Hud);
     glGenVertexArrays(1, &empty_vao_);
     meshes_.init_gl();
@@ -227,6 +227,7 @@ bool WorldRenderer::init(GlContext& gl_ctx, AAssetManager* /*asset_mgr*/) {
         uC_.exposure   = glGetUniformLocation(prog_cutout_, "u_exposure");
         uC_.casc0      = glGetUniformLocation(prog_cutout_, "u_casc0");
         uC_.cascSlot0  = glGetUniformLocation(prog_cutout_, "u_cascSlot0");
+        uC_.fogRange   = glGetUniformLocation(prog_cutout_, "u_fogRange");
         uC_.lodScale   = glGetUniformLocation(prog_cutout_, "u_lodScale");
         glUniform1i(glGetUniformLocation(prog_cutout_, "u_twigCutoutTex"), 0);
         glUniform1i(glGetUniformLocation(prog_cutout_, "u_casc3d"), 1);
@@ -550,9 +551,11 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
     float wind_mul = (weather.state().particle_intensity > 0.5f) ? 2.6f : 1.0f;
 
     // -------------------------------------------------------------------------
-    // PASS 1: Ultra-Focused 512x512 Hero Dynamic Shadow Pass (0-18m Creatures & Overhangs!)
+    // PASS 1: Ultra-Focused 768x768 Hero Dynamic Shadow Pass (28m behind .. 40m ahead!)
     // -------------------------------------------------------------------------
-    Mat4 light_vp = hero_shadow.begin_pass(origin.rel_pos, atmo.sun_dir);
+    Vec3 shadow_focus = origin.rel_pos + Vec3{std::sin(yaw) * 6.0f, 0.0f, -std::cos(yaw) * 6.0f};
+    Mat4 light_vp = hero_shadow.begin_pass(shadow_focus, atmo.sun_dir);
+    if (atmo.sun_dir.y > 0.02f) {
     glUseProgram(prog_depth_);
     glUniformMatrix4fv(uD_.lightVP, 1, GL_FALSE, light_vp.m);
     glUniform2f(uD_.originXZ, origin.origin_x, origin.origin_z);
@@ -562,14 +565,12 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
     glEnable(GL_CULL_FACE); glCullFace(GL_BACK);
     glUniform1f(uD_.isMob, 0.0f);
     if (!cull.shadow_trees.empty()) {
+        glDisable(GL_CULL_FACE); // shadow sprays are two-sided
         glBindVertexArray(meshes_.shadow_core_vao);
-        glDrawElementsInstanced(GL_TRIANGLES, meshes_.shadow_crown_cone.index_count, GL_UNSIGNED_SHORT, nullptr,
+        glDrawElementsInstanced(GL_TRIANGLES, meshes_.shadow_tree.index_count, GL_UNSIGNED_SHORT, nullptr,
                                 static_cast<GLsizei>(cull.shadow_trees.size()));
         draws++;
-        glBindVertexArray(meshes_.shadow_trunk_vao);
-        glDrawElementsInstanced(GL_TRIANGLES, meshes_.lod0_trunk_3d.index_count, GL_UNSIGNED_SHORT, nullptr,
-                                static_cast<GLsizei>(cull.shadow_trees.size()));
-        draws++;
+        glEnable(GL_CULL_FACE);
     }
     if (!cull.shadow_rocks.empty()) {
         glBindVertexArray(meshes_.shadow_rock_vao);
@@ -617,6 +618,7 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
         glDrawElementsInstanced(GL_TRIANGLES, mobs.wendigo_index_count(), GL_UNSIGNED_SHORT, nullptr, 1);
         draws++;
     }
+    }
     hero_shadow.end_pass();
 
     // -------------------------------------------------------------------------
@@ -656,7 +658,11 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
     Vec4 sa = splash_age ? *splash_age : Vec4{0.25f, 0.25f, 0.25f, 0.25f};
     glUniform4f(uW_.splashAge, sa.x, sa.y, sa.z, sa.w);
     glUniform2f(uW_.windOffset, atmo.cloud_wind_offset.x, atmo.cloud_wind_offset.y);
-    glUniform4f(uW_.weatherVec, atmo.cloud_cover, atmo.wetness, atmo.fog_start, atmo.fog_end);
+    // Finish haze before the first ridge so the clamped lighting grid cannot streak
+    // across distant terrain. Keep the same distance range on the cutout trees.
+    const float fog_end = std::min(atmo.fog_end, 248.0f);
+    const float fog_start = std::min(atmo.fog_start, fog_end - 1.0f);
+    glUniform4f(uW_.weatherVec, atmo.cloud_cover, atmo.wetness, fog_start, fog_end);
     glUniform4f(uW_.coldSnap, cfg.stat_cold_snap, atmo.snow_accum, atmo.light_glare, cfg.frozen_river ? 1.0f : 0.0f);
     glUniform1f(uW_.exposure, atmo.cpu_exposure);
 
@@ -723,16 +729,27 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
         if (!is_refl_pass) draw_inst(meshes_.lod0_trunk_3d, cull.trunks_3d.size());
         if (!is_refl_pass) draw_inst(meshes_.camp_bevel, cull.camps.size());
         if (!is_refl_pass) draw_inst(meshes_.rock_voronoi, cull.rocks.size());
-        if (std::hypot(static_cast<float>(origin.world_x) - HeightClipmap::TOWER_X,
-                       static_cast<float>(origin.world_z) - HeightClipmap::TOWER_Z) < 320.0f) {
+        Vec4 fplanes[6]; extract_frustum_planes(pass_vp, fplanes);
+        // Keep the existing streaming radii, then cull against this pass (including mirrors).
+        auto visible_landmark = [&](float x, float z, float radius, float halfWidth, float bottom, float top) {
+            const float dx = static_cast<float>(origin.world_x) - x;
+            const float dz = static_cast<float>(origin.world_z) - z;
+            if (dx * dx + dz * dz >= radius * radius) return false;
+            x -= origin.origin_x;
+            z -= origin.origin_z;
+            return test_aabb_frustum({x - halfWidth, bottom, z - halfWidth},
+                                     {x + halfWidth, top, z + halfWidth}, fplanes);
+        };
+        if (visible_landmark(HeightClipmap::TOWER_X, HeightClipmap::TOWER_Z, 320.0f, 6.0f,
+                             HeightClipmap::TOWER_BASE_Y - 4.0f, HeightClipmap::TOWER_BASE_Y + 22.0f)) {
             draw_inst(meshes_.watchtower_mesh, 1u);
         }
-        if (std::hypot(static_cast<float>(origin.world_x) - HeightClipmap::BRIDGE_X,
-                       static_cast<float>(origin.world_z) - HeightClipmap::bridge_center_z()) < 260.0f) {
+        if (visible_landmark(HeightClipmap::BRIDGE_X, HeightClipmap::bridge_center_z(), 260.0f, 18.0f,
+                             HeightClipmap::RIVER_Y - 4.0f, HeightClipmap::RIVER_Y + 9.0f)) {
             draw_inst(meshes_.bridge_mesh, 1u);
         }
-        if (std::hypot(static_cast<float>(origin.world_x) - HeightClipmap::CABIN_X,
-                       static_cast<float>(origin.world_z) - HeightClipmap::CABIN_Z) < 260.0f) {
+        if (visible_landmark(HeightClipmap::CABIN_X, HeightClipmap::CABIN_Z, 260.0f, 5.0f,
+                             HeightClipmap::CABIN_BASE_Y - 1.0f, HeightClipmap::CABIN_BASE_Y + 7.0f)) {
             draw_inst(meshes_.cabin_mesh, 1u);
             if (!is_refl_pass && dynamic_board_cnt_ > 0) draw_inst(meshes_.window_board_mesh, dynamic_board_cnt_);
         }
@@ -741,34 +758,45 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
         if (!is_refl_pass && dynamic_mate_cnt_ > 0) draw_inst(meshes_.survivor_mesh, dynamic_mate_cnt_);
         draw_inst(meshes_.lod0_core, cull.lod0_cores.size());
 
-        Vec4 fplanes[6]; extract_frustum_planes(pass_vp, fplanes);
         glUniform1f(uW_.passMode, 0.0f);
-        for (const auto& ts : meshes_.terrain_sectors) {
-            if (ts.level > 1) continue;
-            if (is_refl_pass && ts.level == 0) continue;
-            Vec3 mn{snap_x + (ts.sx < 0 ? -ts.max_r : 0.0f), -25.0f, snap_z + (ts.sz < 0 ? -ts.max_r : 0.0f)};
-            Vec3 mx{snap_x + (ts.sx > 0 ? ts.max_r : 0.0f), 45.0f, snap_z + (ts.sz > 0 ? ts.max_r : 0.0f)};
-            if (test_aabb_frustum(mn, mx, fplanes)) {
-                glBindVertexArray(ts.vao); glDrawElements(GL_TRIANGLES, ts.index_count, GL_UNSIGNED_SHORT, nullptr); draws++;
+        // Consecutive visible ranges share one draw. Never bridge a culled gap.
+        auto draw_ranges = [&](GLuint vao, const auto& ranges, auto visible) {
+            GLsizei first = 0, count = 0;
+            glBindVertexArray(vao);
+            auto flush = [&]() {
+                if (!count) return;
+                glDrawElements(GL_TRIANGLES, count, GL_UNSIGNED_SHORT,
+                               reinterpret_cast<const void*>(first * sizeof(uint16_t)));
+                ++draws;
+                first += count;
+                count = 0;
+            };
+            for (const auto& range : ranges) {
+                if (visible(range)) count += range.index_count;
+                else {
+                    flush();
+                    first += range.index_count;
+                }
             }
-        }
+            flush();
+        };
+        auto draw_terrain = [&](int lo, int hi) {
+            draw_ranges(meshes_.terrain_batch.vao, meshes_.terrain_sectors, [&](const TerrainSectorMesh& ts) {
+                if (ts.level < lo || ts.level > hi) return false;
+                Vec3 mn{snap_x + (ts.sx < 0 ? -ts.max_r : 0.0f), -25.0f, snap_z + (ts.sz < 0 ? -ts.max_r : 0.0f)};
+                Vec3 mx{snap_x + (ts.sx > 0 ? ts.max_r : 0.0f), 45.0f, snap_z + (ts.sz > 0 ? ts.max_r : 0.0f)};
+                return test_aabb_frustum(mn, mx, fplanes);
+            });
+        };
+        draw_terrain(is_refl_pass ? 1 : 0, 1);
 
         glUniform1f(uW_.passMode, 1.0f);
-        draw_inst(meshes_.lod1_crown, cull.lod1.size());
+        if (is_refl_pass) draw_inst(meshes_.lod1_crown, cull.lod1.size());
 
         glUniform1f(uW_.passMode, 0.0f);
-        for (const auto& ts : meshes_.terrain_sectors) {
-            if (ts.level < 2) continue;
-            if (is_refl_pass && ts.level >= 4) continue;
-            Vec3 mn{snap_x + (ts.sx < 0 ? -ts.max_r : 0.0f), -25.0f, snap_z + (ts.sz < 0 ? -ts.max_r : 0.0f)};
-            Vec3 mx{snap_x + (ts.sx > 0 ? ts.max_r : 0.0f), 45.0f, snap_z + (ts.sz > 0 ? ts.max_r : 0.0f)};
-            if (test_aabb_frustum(mn, mx, fplanes)) {
-                glBindVertexArray(ts.vao); glDrawElements(GL_TRIANGLES, ts.index_count, GL_UNSIGNED_SHORT, nullptr); draws++;
-            }
-        }
+        draw_terrain(2, is_refl_pass ? 2 : 4);
 
         glUniform1f(uW_.passMode, 1.0f);
-        if (!is_refl_pass) draw_inst(meshes_.lod2_spire, cull.lod2.size());
 
         glDisable(GL_CULL_FACE);
         draw_inst(meshes_.trunk_sdf, cull.trunks.size());
@@ -800,11 +828,11 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
         }
         glDisable(GL_CULL_FACE);
 
-        glUniform1f(uW_.passMode, 2.0f);
-        for (const auto& hw : meshes_.horizon_wedges) {
-            if (hw.dir_x * fx + hw.dir_z * fz > (is_refl_pass ? 0.05f : -0.25f)) {
-                glBindVertexArray(hw.vao); glDrawElements(GL_TRIANGLES, hw.index_count, GL_UNSIGNED_SHORT, nullptr); draws++;
-            }
+        if (!is_refl_pass) {
+            glUniform1f(uW_.passMode, 2.0f);
+            draw_ranges(meshes_.horizon_batch.vao, meshes_.horizon_wedges, [&](const HorizonWedgeMesh& hw) {
+                return hw.dir_x * fx + hw.dir_z * fz > -0.25f;
+            });
         }
 
         if (!is_refl_pass && !cull.grass_rel.empty()) {
@@ -833,8 +861,34 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
     float refl_fade = (cfg.refl_on && near_water) ? (dist_fade * alt_fade) : 0.0f;
     Mat4 refl_std_vp = vp;
     bool refl_ok = false;
-    // 60Hz Planar Water Mirror FBO (224x104, zero 30Hz motion jitter!)
-    if (refl_fade > 0.01f && ensure_refl_fbo(224, 104)) {
+    bool water_in_view = false;
+    if (refl_fade > 0.01f) {
+        Vec4 main_planes[6];
+        extract_frustum_planes(vp, main_planes);
+        for (const auto& wi : cull.waters) {
+            if (test_aabb_frustum({wi.rx - wi.r, wi.y - 0.5f, wi.rz - wi.r},
+                                  {wi.rx + wi.r, wi.y + 0.5f, wi.rz + wi.r}, main_planes)) {
+                water_in_view = true;
+                break;
+            }
+        }
+        if (!water_in_view && d_river < 135.0f) {
+            float rcz = HeightClipmap::river_center_z(static_cast<float>(origin.world_x)) - origin.origin_z;
+            water_in_view = test_aabb_frustum(
+                {origin.rel_pos.x - 135.0f, HeightClipmap::RIVER_Y - 0.8f, rcz - 28.0f},
+                {origin.rel_pos.x + 135.0f, HeightClipmap::RIVER_Y + 0.8f, rcz + 28.0f}, main_planes);
+        }
+    }
+    // Frustum-culled & 2-frame cached Planar Water Mirror FBO (224x104, world-locked via refl_cached_vp_!)
+    if (water_in_view && ensure_refl_fbo(224, 104)) {
+        bool need_refl = !has_refl_cache_ || (frame_idx & 3u) == 0u
+            || std::abs(water_plane_y - refl_cached_y_) > 0.25f
+            || std::hypot(origin.rel_pos.x - refl_cached_pos_.x, origin.rel_pos.z - refl_cached_pos_.z) > 0.65f
+            || std::abs(yaw - refl_cached_yaw_) > 0.08f || std::abs(pitch - refl_cached_pitch_) > 0.08f;
+        if (!need_refl) {
+            refl_std_vp = refl_cached_vp_;
+            refl_ok = true;
+        } else {
         Vec3 refl_cam{origin.rel_pos.x, 2.0f * water_plane_y - origin.rel_pos.y, origin.rel_pos.z};
         Mat4 refl_view = mat4_look(refl_cam, yaw, -pitch);
         refl_std_vp = mat4_mul(proj, refl_view);
@@ -865,7 +919,7 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
                 glUniform3f(uS_.shSky, atmo.sh_sky.x, atmo.sh_sky.y, atmo.sh_sky.z);
                 glUniform2f(uS_.windOffset, atmo.cloud_wind_offset.x, atmo.cloud_wind_offset.y);
                 glUniform1f(uS_.cloudCover, atmo.cloud_cover);
-                glUniform1f(uS_.aurora, atmo.night_aurora);
+                glUniform1f(uS_.aurora, atmo.cloud_cover > 0.8f ? 0.0f : atmo.night_aurora);
                 glUniform1f(uS_.exposure, atmo.cpu_exposure);
                 glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, weather.sky_lut_tex());
                 glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, pak.noise_lut());
@@ -881,7 +935,14 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
                 const GLenum disc_r[1] = {GL_DEPTH_ATTACHMENT};
                 glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, disc_r);
                 refl_ok = true;
+                has_refl_cache_ = true;
+                refl_cached_vp_ = refl_std_vp;
+                refl_cached_y_ = water_plane_y;
+                refl_cached_pos_ = origin.rel_pos;
+                refl_cached_yaw_ = yaw;
+                refl_cached_pitch_ = pitch;
             }
+        }
         }
     }
 
@@ -906,9 +967,9 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
         beast_focus.w = tunnel_amt;
     }
 
-    // Bind main scene framebuffer & render main world (skip offscreen FBO completely when BLUR & TUNNEL OFF!)
-    bool cam_moving = !has_prev_cam_ || std::abs(yaw - prev_yaw_) > 0.0005f || std::abs(pitch - prev_pitch_) > 0.0005f
-        || std::hypot(cam_vel.x, cam_vel.y, cam_vel.z) > 0.08f || prev_ox_ != origin.origin_x || prev_oz_ != origin.origin_z;
+    // Bind main scene framebuffer & render main world (skip offscreen FBO unless blur or tunnel is visibly active!)
+    bool cam_moving = has_prev_cam_ && (std::abs(yaw - prev_yaw_) > 0.008f || std::abs(pitch - prev_pitch_) > 0.008f
+        || std::hypot(cam_vel.x, cam_vel.y, cam_vel.z) > 2.2f || prev_ox_ != origin.origin_x || prev_oz_ != origin.origin_z);
     bool use_fbo = (prog_post_ != 0) && ((cfg.blur_strength() >= 0.05f && cam_moving) || tunnel_amt > 0.04f) && ensure_scene_fbo(view_w, view_h);
     glBindFramebuffer(GL_FRAMEBUFFER, use_fbo ? scene_fbo_ : 0);
     glViewport(0, 0, view_w, view_h);
@@ -924,9 +985,9 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
     draw_opaque_world(vp, origin.rel_pos, std::max(360.0f, static_cast<float>(view_h)), false);
 
     // -------------------------------------------------------------------------
-    // PASS 3: Isolated 0-17.5m Scots-Pine Twig Fringe (Clean Alpha Cutout!)
+    // PASS 3: All cutout crowns
     // -------------------------------------------------------------------------
-    if (!cull.lod0_fringe_cutout.empty()) {
+    if (!cull.lod0_fringe_cutout.empty() || !cull.lod1.empty() || !cull.lod2.empty()) {
         glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
         glUseProgram(prog_cutout_);
         glUniformMatrix4fv(uC_.viewProj, 1, GL_FALSE, vp.m);
@@ -945,16 +1006,19 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
         const auto& sp0 = c3d.cascade(0);
         glUniform4f(uC_.casc0, sp0.min_x - origin.origin_x, sp0.min_z - origin.origin_z, sp0.inv_span, sp0.inv_span);
         glUniform1f(uC_.cascSlot0, static_cast<float>(c3d.cur_slot(0) * 4));
+        glUniform2f(uC_.fogRange, fog_start, fog_end);
         glUniform1f(uC_.lodScale, cfg.lod_scale());
         glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, pak.twig_cutout());
         glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D_ARRAY, c3d.texture());
         draw_inst(meshes_.lod0_twig_card, cull.lod0_fringe_cutout.size());
+        draw_inst(meshes_.lod1_crown, cull.lod1.size());
+        draw_inst(meshes_.lod2_spire, cull.lod2.size());
     }
 
     // -------------------------------------------------------------------------
     // PASS 4: Contact Shadow Decals + Persistent Terrain-Conforming Snow Footstep Trails (0 Fragment Taps!)
     // -------------------------------------------------------------------------
-    if (!mobs.mobs().empty() || !footprints.empty()) {
+    if (!mobs.mobs().empty() || mobs.wendigo_vao() || !footprints.empty() || !cull.rocks.empty() || !cull.camps.empty()) {
         glUseProgram(prog_decal_);
         glUniformMatrix4fv(uDec_.viewProj, 1, GL_FALSE, vp.m);
         glUniform3f(uDec_.camPos, origin.rel_pos.x, origin.rel_pos.y, origin.rel_pos.z);
@@ -965,27 +1029,48 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
         glUniform3f(uDec_.shSky, atmo.sh_sky.x, atmo.sh_sky.y, atmo.sh_sky.z);
         glActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, hclip.texture());
 
-        if (!mobs.mobs().empty() || mobs.wendigo_vao()) {
-            size_t total_c = mobs.mobs().size() + (mobs.wendigo_vao() ? 1u : 0u);
-            scratch_decals_.resize(total_c * 4u);
-            for (size_t i = 0; i < mobs.mobs().size(); ++i) {
-                scratch_decals_[i * 4u + 0] = mobs.mobs()[i].world_pos.x - origin.origin_x;
-                scratch_decals_[i * 4u + 1] = mobs.mobs()[i].world_pos.y;
-                scratch_decals_[i * 4u + 2] = mobs.mobs()[i].world_pos.z - origin.origin_z;
-                scratch_decals_[i * 4u + 3] = mobs.mobs()[i].contact_rad;
-            }
-            if (mobs.wendigo_vao()) {
-                size_t wi = mobs.mobs().size();
-                scratch_decals_[wi * 4u + 0] = mobs.wendigo_pos().x - origin.origin_x;
-                scratch_decals_[wi * 4u + 1] = mobs.wendigo_pos().y;
-                scratch_decals_[wi * 4u + 2] = mobs.wendigo_pos().z - origin.origin_z;
-                scratch_decals_[wi * 4u + 3] = mobs.wendigo_contact_rad();
-            }
-            MeshArchetypeStore::upload_inst_data(meshes_.contact_decal, scratch_decals_.data(), static_cast<uint32_t>(total_c));
+        size_t max_rocks = std::min<size_t>(cull.rocks.size(), 24u);
+        size_t total_c = mobs.mobs().size() + (mobs.wendigo_vao() ? 1u : 0u) + max_rocks + cull.camps.size() + 2u;
+        scratch_decals_.clear();
+        scratch_decals_.reserve(total_c * 4u);
+        auto push_decal = [&](float rx, float y, float rz, float rad) {
+            scratch_decals_.push_back(rx);
+            scratch_decals_.push_back(y);
+            scratch_decals_.push_back(rz);
+            scratch_decals_.push_back(rad);
+        };
+        for (size_t i = 0; i < mobs.mobs().size(); ++i) {
+            push_decal(mobs.mobs()[i].world_pos.x - origin.origin_x, mobs.mobs()[i].world_pos.y,
+                       mobs.mobs()[i].world_pos.z - origin.origin_z, mobs.mobs()[i].contact_rad);
+        }
+        if (mobs.wendigo_vao()) {
+            push_decal(mobs.wendigo_pos().x - origin.origin_x, mobs.wendigo_pos().y,
+                       mobs.wendigo_pos().z - origin.origin_z, mobs.wendigo_contact_rad());
+        }
+        for (size_t i = 0; i < max_rocks; ++i) {
+            const auto& rk = cull.rocks[i];
+            if (rk.dist < 32.0f) push_decal(rk.rx, rk.y, rk.rz, rk.crown_r * 1.15f);
+        }
+        for (const auto& cp : cull.camps) {
+            if (cp.dist < 32.0f) push_decal(cp.rx, cp.y, cp.rz, 1.65f);
+        }
+        if (std::hypot(static_cast<float>(origin.world_x) - HeightClipmap::CABIN_X,
+                       static_cast<float>(origin.world_z) - HeightClipmap::CABIN_Z) < 42.0f) {
+            push_decal(HeightClipmap::CABIN_X - origin.origin_x, HeightClipmap::CABIN_BASE_Y + 0.1f,
+                       HeightClipmap::CABIN_Z - origin.origin_z, 4.6f * HeightClipmap::LANDMARK_SCALE);
+        }
+        if (std::hypot(static_cast<float>(origin.world_x) - HeightClipmap::TOWER_X,
+                       static_cast<float>(origin.world_z) - HeightClipmap::TOWER_Z) < 42.0f) {
+            push_decal(HeightClipmap::TOWER_X - origin.origin_x, HeightClipmap::TOWER_BASE_Y + 0.1f,
+                       HeightClipmap::TOWER_Z - origin.origin_z, 2.8f * HeightClipmap::LANDMARK_SCALE);
+        }
+        size_t actual_c = scratch_decals_.size() / 4u;
+        if (actual_c > 0) {
+            MeshArchetypeStore::upload_inst_data(meshes_.contact_decal, scratch_decals_.data(), static_cast<uint32_t>(actual_c));
             glUniform1f(uDec_.decalMode, 0.0f);
             glEnable(GL_BLEND); glBlendFunc(GL_DST_COLOR, GL_ZERO); glDepthMask(GL_FALSE);
             glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(-1.5f, -1.5f);
-            draw_inst(meshes_.contact_decal, total_c);
+            draw_inst(meshes_.contact_decal, actual_c);
             glDisable(GL_POLYGON_OFFSET_FILL);
         }
         if (!footprints.empty()) {
@@ -1024,7 +1109,7 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
     glUniform3f(uS_.shSky, atmo.sh_sky.x, atmo.sh_sky.y, atmo.sh_sky.z);
     glUniform2f(uS_.windOffset, atmo.cloud_wind_offset.x, atmo.cloud_wind_offset.y);
     glUniform1f(uS_.cloudCover, atmo.cloud_cover);
-    glUniform1f(uS_.aurora, atmo.night_aurora);
+    glUniform1f(uS_.aurora, atmo.cloud_cover > 0.8f ? 0.0f : atmo.night_aurora);
     glUniform1f(uS_.exposure, atmo.cpu_exposure);
     glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, weather.sky_lut_tex());
     glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, pak.noise_lut());
@@ -1093,9 +1178,9 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
         glUniform1f(uWe_.coldAmt, cold_amt);
         float smoke_lvl = coop ? clampf(coop->cabin().stove_heat * 1.1f, 0.0f, 1.0f) : 0.85f;
         glUniform4f(uWe_.cabinSmoke,
-                    HeightClipmap::CABIN_X + 1.65f - origin.origin_x,
-                    HeightClipmap::CABIN_BASE_Y + 5.30f,
-                    HeightClipmap::CABIN_Z + 1.15f - origin.origin_z, smoke_lvl);
+                    HeightClipmap::CABIN_X + 1.65f * HeightClipmap::LANDMARK_SCALE - origin.origin_x,
+                    HeightClipmap::CABIN_BASE_Y + 5.30f * HeightClipmap::LANDMARK_SCALE,
+                    HeightClipmap::CABIN_Z + 1.15f * HeightClipmap::LANDMARK_SCALE - origin.origin_z, smoke_lvl);
         glUniform3f(uWe_.shSky, atmo.sh_sky.x, atmo.sh_sky.y, atmo.sh_sky.z);
         glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D_ARRAY, c3d.texture());
         glBindVertexArray(empty_vao_); glDrawArrays(GL_TRIANGLES, 0, quad_cnt * 6); draws++;
@@ -1140,7 +1225,7 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
     // -------------------------------------------------------------------------
     // PASS 6B: Crisp Unblurred HUD Pills ([FLY] [CUT] [LIT] [SET]) + Optional Settings Drawer
     // -------------------------------------------------------------------------
-    if (prog_hud_) {
+    if (prog_hud_ && !cfg.hide_hud) {
         glDisable(GL_DEPTH_TEST); glDepthMask(GL_FALSE);
         glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         glUseProgram(prog_hud_);

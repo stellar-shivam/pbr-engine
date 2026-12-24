@@ -40,7 +40,7 @@ struct CullOutput {
 class HiZCuller {
 public:
     static constexpr int HIZ_W = 64, HIZ_H = 36;
-    static constexpr uint32_t MAX_TRIS_BUDGET = 140000u;
+    static constexpr uint32_t MAX_TRIS_BUDGET = 50000u;
 
     void reset() { last_x_ = -1e9; last_y_ = -1e9; last_z_ = -1e9; last_epoch_ = 0; last_lod_ = -1; }
     void evaluate(const OriginState& origin, float yaw, float pitch, Vec3 fwd_xz,

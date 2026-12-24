@@ -90,8 +90,8 @@ void HiZCuller::evaluate(const OriginState& origin, float yaw, float pitch, Vec3
     static constexpr float kLodScale[3] = {1.0f, 1.55f, 2.25f};
     int li = (lod_level < 0) ? 0 : (lod_level > 2 ? 2 : lod_level);
     float lod_mul = kLodScale[li];
-    float d_fringe = 16.5f * lod_mul;
-    float d_lod0   = 22.5f * lod_mul;
+    float d_fringe = 22.0f * lod_mul;
+    float d_lod0   = 26.0f * lod_mul;
     float d_lod1   = 74.0f * (1.0f + 0.42f * static_cast<float>(li));
     float d_lod2   = 152.0f + 34.0f * static_cast<float>(li);
 
@@ -110,18 +110,18 @@ void HiZCuller::evaluate(const OriginState& origin, float yaw, float pitch, Vec3
     std::vector<RenderInstItem> lod0_all, lod1_all;
     for (const SpatialCell* cell : cells) {
         float cd = std::hypot(cell->x0 + 8.0f - static_cast<float>(origin.world_x), cell->z0 + 8.0f - static_cast<float>(origin.world_z));
-        if (cd < 32.0f) {
+        if (cd < 42.0f) {
             for (const auto& tr : cell->trees) {
                 float rx = tr.x - origin.origin_x, rz = tr.z - origin.origin_z;
                 float d = std::hypot(rx - origin.rel_pos.x, rz - origin.rel_pos.z);
-                if (d < 24.0f && tr.h > 4.0f) {
+                if (d < 40.0f && tr.h > 4.0f) {
                     out.shadow_trees.push_back({d, rx, tr.y, rz, tr.h, tr.crown_r, tr.r, tr.lean, tr.seed * 1.17f, tr.seed, false});
                 }
             }
             for (const auto& rk : cell->rocks) {
                 float rx = rk.x - origin.origin_x, rz = rk.z - origin.origin_z;
                 float d = std::hypot(rx - origin.rel_pos.x, rz - origin.rel_pos.z);
-                if (d < 20.0f) {
+                if (d < 28.0f) {
                     out.shadow_rocks.push_back({d, rx, rk.y, rz, 1.0f, rk.rad, rk.rad, 0.0f, rk.yaw, 0, false});
                 }
             }
@@ -175,13 +175,14 @@ void HiZCuller::evaluate(const OriginState& origin, float yaw, float pitch, Vec3
     std::sort(out.waters.begin(), out.waters.end(), cmp_d);
     std::sort(out.shadow_trees.begin(), out.shadow_trees.end(), cmp_d);
     std::sort(out.shadow_rocks.begin(), out.shadow_rocks.end(), cmp_d);
-    if (out.shadow_trees.size() > 32u) out.shadow_trees.resize(32u);
+    if (out.shadow_trees.size() > 48u) out.shadow_trees.resize(48u);
     if (out.shadow_rocks.size() > 24u) out.shadow_rocks.resize(24u);
     std::sort(near_grass.begin(), near_grass.end(), [](const DistGrass& a, const DistGrass& b) { return a.d2 < b.d2; });
 
-    uint32_t lod_caps[3] = {dynamic_tri_cap, 100000u, 140000u};
-    uint32_t cap = std::min(lod_caps[li], MAX_TRIS_BUDGET);
+    const bool has_cap = (dynamic_tri_cap > 0u);
+    const uint32_t cap = has_cap ? dynamic_tri_cap : 10000000u;
     uint32_t base_fixed = terrain_horiz_tris + mob_tris + 32u;
+    if (has_falling) base_fixed += static_cast<uint32_t>(falling->size()) * (104u + 114u);
     int32_t left = static_cast<int32_t>(cap) - static_cast<int32_t>(base_fixed);
     auto trim = [&](std::vector<RenderInstItem>& v, uint32_t tris_per) {
         size_t keep = (left > 0) ? std::min(v.size(), static_cast<size_t>(left / static_cast<int32_t>(tris_per))) : 0;
@@ -201,39 +202,34 @@ void HiZCuller::evaluate(const OriginState& origin, float yaw, float pitch, Vec3
     left -= static_cast<int32_t>(keep_grass * 24u);
 
     // Reserve protected distant horizon budget FIRST so close forest density changes NEVER blink far trees!
-    size_t lod2_protected = std::min<size_t>(out.lod2.size(), (li == 0 && cap <= 56000u) ? 160u : (190u + li * 70u));
+    size_t lod2_protected = std::min<size_t>(out.lod2.size(), (li == 0 && has_cap && cap <= 56000u) ? 160u : (190u + li * 70u));
     int32_t reserved_lod2_tris = std::min(left > 0 ? left : 0, static_cast<int32_t>(lod2_protected * 36u));
     left -= reserved_lod2_tris;
 
-    // Atomic 1:1 trunk + crown allocation: a tree crown NEVER renders without its trunk!
-    size_t lod0_limit = (li == 0) ? ((cap <= 56000u) ? 14u : 18u) : (li == 1 ? 34u : 56u);
-    size_t fringe_limit = (li == 0) ? ((cap <= 56000u) ? 7u : 9u) : (li == 1 ? 16u : 26u);
-    size_t max_lod0 = std::min<size_t>(lod0_all.size(), lod0_limit);
-    for (size_t i = 0; i < max_lod0; ++i) {
-        const auto& it = lod0_all[i];
-        int32_t cost = 336 + ((it.dist < d_fringe) ? 110 : 0) + ((it.dist >= d_fringe - 2.0f) ? 16 : 0);
-        if (left < cost) break;
-        left -= cost;
-        out.lod0_cores.push_back(it);
-        if (it.dist < d_fringe + 1.0f) out.trunks_3d.push_back(it);
-        if (it.dist >= d_fringe - 1.0f) out.trunks.push_back(it);
-        if (it.dist < d_fringe && it.height > 4.2f && out.lod0_fringe_cutout.size() < fringe_limit && left >= 144) {
-            left -= 144;
-            out.lod0_fringe_cutout.push_back(it);
+    // A bare limb mesh is not a crown. Admit complete trees or use the cutout LOD1.
+    const size_t fringe_limit = li == 0 ? 15u : (li == 1 ? 26u : 38u);
+    const size_t original_lod1 = lod1_all.size();
+    for (const auto& it : lod0_all) {
+        constexpr int32_t hero_cost = 83 + 114 + 208; // limbs, trunk, sprays
+        if (it.dist >= d_fringe || it.height <= 4.2f ||
+            out.lod0_fringe_cutout.size() >= fringe_limit || left < hero_cost) {
+            lod1_all.push_back(it);
+            continue;
         }
+        left -= hero_cost;
+        out.lod0_cores.push_back(it);
+        out.trunks_3d.push_back(it);
+        out.lod0_fringe_cutout.push_back(it);
     }
-
-    // Overflow close trees beyond lod0_limit cleanly demote into LOD1 + trunk_sdf
-    for (size_t i = max_lod0; i < lod0_all.size(); ++i) lod1_all.push_back(lod0_all[i]);
-    if (max_lod0 < lod0_all.size()) std::sort(lod1_all.begin(), lod1_all.end(), cmp_d);
+    if (lod1_all.size() != original_lod1) std::sort(lod1_all.begin(), lod1_all.end(), cmp_d);
 
     size_t lod1_limit = (li == 0) ? ((cap <= 56000u) ? 58u : 68u) : (li == 1 ? 110u : 160u);
     size_t max_lod1 = std::min<size_t>(lod1_all.size(), lod1_limit);
     size_t demote_lod1_start = max_lod1;
     for (size_t i = 0; i < max_lod1; ++i) {
         const auto& it = lod1_all[i];
-        if (left < 101) { demote_lod1_start = i; break; }
-        left -= 101;
+        if (left < 112) { demote_lod1_start = i; break; }
+        left -= 112; // 104 crown + 8 trunk
         out.lod1.push_back(it);
         out.trunks.push_back(it);
     }
@@ -254,7 +250,7 @@ void HiZCuller::evaluate(const OriginState& origin, float yaw, float pitch, Vec3
             float d = std::hypot(rx - origin.rel_pos.x, rz - origin.rel_pos.z);
             RenderInstItem it{d, rx, ft.tree.y, rz, ft.tree.h, ft.tree.crown_r, ft.tree.r, ft.tree.lean,
                               ft.yaw, ft.tree.seed, false, ft.fall_angle};
-            out.lod0_cores.push_back(it);
+            out.lod1.push_back(it);
             out.trunks_3d.push_back(it);
             if (d < 26.0f && out.shadow_trees.size() < 40u) out.shadow_trees.push_back(it);
         }

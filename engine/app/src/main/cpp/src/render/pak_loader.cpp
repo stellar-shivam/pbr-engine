@@ -44,9 +44,37 @@ bool PakAssetStore::load_and_init_gl(AAssetManager* mgr, const char* pak_filenam
         size_t off = e->offset;
         uint32_t sz = e->width;
         for (uint32_t mip = 0; mip < e->mips && sz >= 1; ++mip) {
+            const auto* pixels = pak_bytes_.data() + off;
+            std::vector<uint8_t> powder;
+            if (sm.layer == 3 && sz >= 16) {
+                // Periodic wind crust. Maintain a common phase across packed normal mips.
+                powder.assign(pixels, pixels + sz * sz * 4u);
+                auto drift = [](float x, float y) {
+                    int ix = static_cast<int>(x), iy = static_cast<int>(y);
+                    float u = x - ix, v = y - iy;
+                    u *= u * (3 - 2*u);
+                    v *= v * (3 - 2*v);
+                    auto row = [&](int j) {
+                        return hash2u(ix % 16, j % 8) * (1-u) + hash2u((ix+1) % 16, j % 8) * u;
+                    };
+                    return row(iy) * (1-v) + row(iy+1) * v;
+                };
+                for (uint32_t y=0; y<sz; ++y) for (uint32_t x=0; x<sz; ++x) {
+                    auto* texel = powder.data() + (y * sz + x) * 4;
+                    float u = 16.0f*x/sz, v = 8.0f*y/sz;
+                    float h = drift(u,v);
+                    auto add = [&](int ch, float delta) {
+                        texel[ch] = static_cast<uint8_t>(clampf(texel[ch] + delta, 0, 255));
+                    };
+                    add(0, (h-0.5f)*82.0f);
+                    add(2, (h-drift(u+0.35f,v))*105.0f);
+                    add(3, (drift(u,v+0.35f)-h)*72.0f);
+                }
+                pixels = powder.data();
+            }
             glTexSubImage3D(GL_TEXTURE_2D_ARRAY, static_cast<GLint>(mip), 0, 0, sm.layer,
                             static_cast<GLsizei>(sz), static_cast<GLsizei>(sz), 1,
-                            GL_RGBA, GL_UNSIGNED_BYTE, pak_bytes_.data() + off);
+                            GL_RGBA, GL_UNSIGNED_BYTE, pixels);
             off += static_cast<size_t>(sz) * sz * 4u;
             sz >>= 1;
         }
@@ -82,17 +110,100 @@ bool PakAssetStore::load_and_init_gl(AAssetManager* mgr, const char* pak_filenam
     glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_REPEAT);
 
-    // 2. Upload 0-14m Cutout Twig Sprig Texture (9 coverage-preserved mips!)
-    if (const PakEntry* tw = find_entry("twig_cutout")) {
+    // 2. Synthesize 256x256 High-Detail Snow-Laden Spruce Bough Cutout Atlas (9 Coverage-Preserved Mips!)
+    {
+        constexpr int TS = 256;
+        std::vector<uint8_t> base(TS * TS * 4u, 0);
+        auto set_px = [&](int x, int y, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+            if (x < 0 || x >= TS || y < 0 || y >= TS) return;
+            uint8_t* p = &base[(y * TS + x) * 4u];
+            if (a >= p[3]) { p[0] = r; p[1] = g; p[2] = b; p[3] = a; }
+        };
+        auto draw_needle = [&](float x0, float y0, float x1, float y1, float thick, uint8_t shade, uint8_t snow_w, uint8_t sss_w) {
+            int minx = std::max(0, static_cast<int>(std::floor(std::min(x0, x1) - thick - 2.0f)));
+            int maxx = std::min(TS - 1, static_cast<int>(std::ceil(std::max(x0, x1) + thick + 2.0f)));
+            int miny = std::max(0, static_cast<int>(std::floor(std::min(y0, y1) - thick - 2.0f)));
+            int maxy = std::min(TS - 1, static_cast<int>(std::ceil(std::max(y0, y1) + thick + 2.0f)));
+            float dx = x1 - x0, dy = y1 - y0;
+            float l2 = std::max(1e-4f, dx * dx + dy * dy);
+            for (int y = miny; y <= maxy; ++y) {
+                for (int x = minx; x <= maxx; ++x) {
+                    float t = clampf(((static_cast<float>(x) - x0) * dx + (static_cast<float>(y) - y0) * dy) / l2, 0.0f, 1.0f);
+                    float px = x0 + dx * t, py = y0 + dy * t;
+                    float d = std::hypot(static_cast<float>(x) - px, static_cast<float>(y) - py);
+                    float taper_r = thick * (1.0f - 0.52f * t);
+                    if (d < taper_r + 1.1f) {
+                        uint8_t a = static_cast<uint8_t>(clampf((taper_r + 0.9f - d) * 0.72f, 0.0f, 1.0f) * 255.0f);
+                        uint8_t r_col = static_cast<uint8_t>(clampf(static_cast<float>(shade) * (0.45f + 0.55f * t), 24.0f, 255.0f));
+                        uint8_t g_col = snow_w;
+                        set_px(x, y, r_col, g_col, sss_w, a);
+                    }
+                }
+            }
+        };
+        // Central bough spine + spaced clusters of feathery pine needles (air gaps between twigs prevent leaf look!)
+        draw_needle(128.0f, 246.0f, 128.0f, 22.0f, 3.0f, 48, 60, 20);
+        for (int br = 0; br < 20; ++br) {
+            float bf = static_cast<float>(br) / 19.0f;
+            float sy = 236.0f - bf * 204.0f + (hash2u(br, 5) - 0.5f) * 5.0f;
+            float span = (1.0f - 0.74f * bf * bf) * (66.0f + hash2u(br, 19) * 34.0f);
+            for (float sgn : {-1.0f, 1.0f}) {
+                if (((br + (sgn > 0 ? 1 : 0)) % 5) == 0 && bf > 0.15f && bf < 0.85f) continue; // Organic air gaps!
+                float ex = 128.0f + sgn * span;
+                float ey = sy - 30.0f * (0.55f + 0.45f * bf) + (hash2u(br, sgn > 0 ? 7 : 13) - 0.5f) * 14.0f;
+                draw_needle(128.0f, sy, ex, ey, 1.55f, 64, 90, 50);
+                int n_cnt = 13;
+                for (int k = 1; k <= n_cnt; ++k) {
+                    float kf = static_cast<float>(k) / static_cast<float>(n_cnt);
+                    float nx0 = 128.0f + (ex - 128.0f) * kf;
+                    float ny0 = sy + (ey - sy) * kf;
+                    for (float ns : {-1.0f, 1.0f}) {
+                        float nlen = (11.5f + hash2u(br * 17 + k, ns > 0 ? 31 : 47) * 10.5f) * (1.0f - 0.35f * kf);
+                        float ang = std::atan2(ey - sy, ex - 128.0f) + ns * (0.54f + hash2u(k, br) * 0.28f);
+                        float nx1 = nx0 + std::cos(ang) * nlen;
+                        float ny1 = ny0 + std::sin(ang) * nlen;
+                        uint8_t sh = static_cast<uint8_t>(85.0f + 150.0f * kf);
+                        uint8_t sn = ((ns * sgn < 0.0f || hash2u(br, 29) > 0.64f) && bf > 0.12f)
+                            ? static_cast<uint8_t>(clampf((0.74f + 0.26f * hash2u(br + k, 61)) * (0.45f + 0.55f * kf), 0.0f, 1.0f) * 220.0f)
+                            : static_cast<uint8_t>(18.0f * kf);
+                        draw_needle(nx0, ny0, nx1, ny1, 0.92f, sh, sn, static_cast<uint8_t>(65.0f + 110.0f * kf));
+                    }
+                }
+            }
+        }
         glGenTextures(1, &tex_twig_cutout_);
         glBindTexture(GL_TEXTURE_2D, tex_twig_cutout_);
-        glTexStorage2D(GL_TEXTURE_2D, static_cast<GLsizei>(tw->mips), GL_RGBA8, tw->width, tw->height);
-        size_t off = tw->offset;
-        uint32_t sz = tw->width;
-        for (uint32_t m = 0; m < tw->mips && sz >= 1; ++m) {
-            glTexSubImage2D(GL_TEXTURE_2D, static_cast<GLint>(m), 0, 0, sz, sz, GL_RGBA, GL_UNSIGNED_BYTE, pak_bytes_.data() + off);
-            off += static_cast<size_t>(sz) * sz * 4u;
-            sz >>= 1;
+        glTexStorage2D(GL_TEXTURE_2D, 9, GL_RGBA8, TS, TS);
+        std::vector<uint8_t> cur = std::move(base);
+        int sz = TS;
+        for (int m = 0; m < 9 && sz >= 1; ++m) {
+            glTexSubImage2D(GL_TEXTURE_2D, m, 0, 0, sz, sz, GL_RGBA, GL_UNSIGNED_BYTE, cur.data());
+            if (sz == 1) break;
+            int nsz = sz >> 1;
+            std::vector<uint8_t> next(static_cast<size_t>(nsz) * static_cast<size_t>(nsz) * 4u);
+            for (int y = 0; y < nsz; ++y) {
+                for (int x = 0; x < nsz; ++x) {
+                    int i0 = ((y * 2) * sz + (x * 2)) * 4;
+                    int i1 = i0 + 4, i2 = i0 + sz * 4, i3 = i2 + 4;
+                    float wsum = 0.0f, r = 0.0f, g = 0.0f, b = 0.0f, amax = 0.0f, asum = 0.0f;
+                    for (int ii : {i0, i1, i2, i3}) {
+                        float aw = static_cast<float>(cur[ii + 3]);
+                        asum += aw;
+                        if (aw > amax) amax = aw;
+                        float ww = aw + 1.0f;
+                        r += cur[ii + 0] * ww; g += cur[ii + 1] * ww; b += cur[ii + 2] * ww; wsum += ww;
+                    }
+                    // Preserve needle silhouette density cleanly across mips so far branches stay lush!
+                    float a_pres = clampf((asum * 0.25f) * 0.84f + amax * 0.16f, 0.0f, 255.0f);
+                    size_t dst = (static_cast<size_t>(y) * static_cast<size_t>(nsz) + static_cast<size_t>(x)) * 4u;
+                    next[dst + 0] = static_cast<uint8_t>(r / wsum);
+                    next[dst + 1] = static_cast<uint8_t>(g / wsum);
+                    next[dst + 2] = static_cast<uint8_t>(b / wsum);
+                    next[dst + 3] = static_cast<uint8_t>(a_pres);
+                }
+            }
+            cur.swap(next);
+            sz = nsz;
         }
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
