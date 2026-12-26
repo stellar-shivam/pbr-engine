@@ -271,10 +271,11 @@ void main() {
                        (a_pos_ao.x * s + a_pos_ao.z * c) * scl + colOff.y) + nRot * antiPix;
         worldPos = a_inst.xyz + lp;
         worldNorm = nRot;
-        vAO = clamp(a_pos_ao.w * fade, 0.18, 1.0);
-        vRough = 0.86; matId = 0.0; sssWet = sssWet * 0.65;
-        baseCol = mix(vec3(0.22, 0.17, 0.14), vec3(0.42, 0.39, 0.36), smoothstep(0.35, 0.90, nRot.y) * max(sssWet, 0.0));
-        aboveGround = max(0.0, worldPos.y - a_inst.y);
+        vAO = clamp(mix(0.22, 0.96, hN) * a_pos_ao.w * fade, 0.16, 1.0);
+        vRough = 0.84; matId = 0.0; sssWet = sssWet * 0.65;
+        vec3 stickCol = mix(vec3(0.09, 0.065, 0.05), vec3(0.32, 0.27, 0.23), hN);
+        baseCol = mix(stickCol, vec3(0.50, 0.48, 0.46), smoothstep(0.35, 0.90, nRot.y) * hN * 0.55);
+        aboveGround = max(0.35, worldPos.y - a_inst.y + 0.25);
     } else if (u_passMode > 1.5) {
         // 4 Layered Mountain Horizon Rims (295-485m) deeply anchored so flying high never shows a gap!
         vec2 relXZ = u_camPos.xz + a_pos_ao.xz;
@@ -611,22 +612,26 @@ void main() {
         if (weight > 0.60 && weight < 0.70) {
             mediump vec2 paneUV = abs(v_uv_mat.xy - 0.5);
             mediump float edge = max(paneUV.x, paneUV.y);
-            mediump float frame = max(smoothstep(0.422, 0.459, edge),
-                                      1.0 - smoothstep(0.011, 0.026, min(paneUV.x, paneUV.y)));
+            mediump float frameFade = 1.0 - smoothstep(42.0, 95.0, pixDist);
+            mediump float frame = max(smoothstep(0.422, 0.465, edge),
+                                      1.0 - smoothstep(0.011, 0.030, min(paneUV.x, paneUV.y))) * frameFade;
             mediump vec2 offset = v_uv_mat.xy - vec2(0.40, 0.34);
             mediump float glass = max(0.0, 1.0 - dot(offset, offset) * 2.1);
             glassRGB = mix(vec3(0.28, 0.096, 0.025), vec3(1.10, 0.49, 0.195), glass * glass);
-            glassRGB = mix(glassRGB, vec3(0.012, 0.006, 0.003), frame) * 1.62;
+            glassRGB = mix(glassRGB, vec3(0.075, 0.052, 0.038), frame) * 1.48;
         } else if (weight > 0.32 && weight < 0.40) {
             mediump vec2 uv = abs(v_uv_mat.xy);
-            mediump float frame = smoothstep(0.68, 0.82, max(uv.x, uv.y));
+            mediump float frame = smoothstep(0.68, 0.82, max(uv.x, uv.y)) * (1.0 - smoothstep(42.0, 95.0, pixDist));
             glassRGB = mix(vec3(1.6, 0.63, 0.105) * (1.25 - dot(uv, uv) * 0.5),
-                         vec3(0.013, 0.009, 0.006), frame) * 1.35;
+                         vec3(0.075, 0.052, 0.038), frame) * 1.35;
         } else {
             glassRGB = vec3(2.85, 0.96, 0.16) * (0.85 + 0.15 * sin(u_time * 9.0 + float(v_world_tile.x) * 5.0));
         }
-        mediump float haze = smoothstep(u_weatherVec.z, u_weatherVec.w, pixDist);
-        mediump vec3 c = mix(glassRGB, v_fog_sh.rgb, haze) * (u_exposure * 0.78);
+        mediump float fDist = smoothstep(u_weatherVec.z, u_weatherVec.w, pixDist);
+        mediump float nearMist = clamp(pixDist * 0.021 - 0.18, 0.0, 1.0) * clamp(0.42 - float(v_world_tile.y) * 0.023, 0.10, 0.42);
+        mediump float fogAmt = mix(nearMist, 1.0, fDist);
+        mediump vec3 air = (u_weatherVec.z < 4.0) ? (u_shSky * 0.72 + vec3(0.012, 0.020, 0.033)) : v_fog_sh.rgb;
+        mediump vec3 c = mix(glassRGB, air, fogAmt) * (u_exposure * 0.78);
         c = c * (2.51 * c + 0.03) / (c * (2.43 * c + 0.59) + 0.14);
         fragColor = vec4(sqrt(max(c, 0.0)), 1.0);
         return;
@@ -720,7 +725,7 @@ void main() {
             if (rp.w > 0.02) {
                 highp vec2 baseUV = (rp.xy / rp.w) * 0.5 + 0.5;
                 mediump float distScale = mix(0.019, 0.006, smoothstep(8.0, 58.0, pixDist));
-                highp vec2 suv = clamp(baseUV + vec2(Nm.x, Nm.z * 1.25) * distScale, vec2(0.004), vec2(0.996));
+                highp vec2 suv = clamp(baseUV + vec2(Nm.x, Nm.z * 1.25) * distScale + (ign - 0.5) * vec2(0.0022, 0.0040), vec2(0.004), vec2(0.996));
                 mediump vec3 rSrgb = textureLod(u_reflMap, suv, 0.0).rgb;
                 if (u_reflMix < 1.0) {
                     highp vec4 old = u_reflPrevVP * vec4(v_world_tile.xyz, 1.0);
@@ -763,6 +768,7 @@ void main() {
         highp vec3 sp = sc.xyz / sc.w * 0.5 + 0.5;
         // Small receiver bias for grazing surfaces on the 96 m depth range.
         sp.z -= 0.00008 + 0.00018 * (1.0 - abs(dot(Nm, u_sunDir)));
+        sp.xy += (ign - 0.5) * (1.25 / 768.0);
         mediump float shRaw = (sp.x > 0.01 && sp.x < 0.99 && sp.y > 0.01 && sp.y < 0.99 && sp.z < 0.99)
             ? texture(u_heroShadow, sp) : 1.0;
         mediump float edgeW = smoothstep(0.01, 0.08, min(min(sp.x, 1.0 - sp.x), min(sp.y, 1.0 - sp.y))) * (1.0 - smoothstep(26.0, 34.0, pixDist));
@@ -987,7 +993,7 @@ void main() {
                         : ((isCreatureMat > 0.5) ? clamp(0.78 + 0.22 * pbr.r, 0.76, 1.0)
                         : clamp(pbr.r * 1.65, mix(0.32, 0.36, isFoliage), 1.0))));
     mediump float rawA = float(wmap.a);
-    mediump float crispSun = smoothstep(0.06, 0.94, rawA);
+    mediump float crispSun = smoothstep(0.02, 0.98, rawA);
     // Pure uncorrupted 8-bit canopy AO from wmap.b (independent of sun shadows & firelight!)
     mediump float canopyAO = mix(0.16, 1.0, float(wmap.b));
     mediump float treeBaseMask = (isWaterMirror > 0.5) ? 1.0 : mix(canopyAO, 1.0, isFoliage * 0.65);
@@ -1186,6 +1192,7 @@ void main() {
             highp vec4 sc = u_lightVP * vec4(v_world_tile.xyz, 1.0);
             highp vec3 sp = sc.xyz / sc.w * 0.5 + 0.5;
             sp.z -= 0.00008 + 0.00018 * (1.0 - abs(dot(Nm, u_sunDir)));
+            sp.xy += (ign - 0.5) * (1.25 / 768.0);
             mediump float shRaw = (sp.x > 0.01 && sp.x < 0.99 && sp.y > 0.01 && sp.y < 0.99 && sp.z < 0.99)
                 ? texture(u_heroShadow, sp) : 1.0;
             mediump float edgeW = smoothstep(0.01, 0.08, min(min(sp.x, 1.0 - sp.x), min(sp.y, 1.0 - sp.y))) * (1.0 - smoothstep(26.0, 34.0, pixDist));
@@ -1238,7 +1245,7 @@ void main() {
     mediump vec3 H = normalize(V + u_sunDir);
     mediump float ndl = max(dot(N, u_sunDir), 0.0), ndv = max(dot(N, V), 0.001), ndh = max(dot(N, H), 0.0), vdh = max(dot(V, H), 0.0);
     mediump float cavAO = clamp(0.75 + 0.25 * pbr.r, 0.72, 1.0);
-    mediump float crispSun = smoothstep(0.06, 0.94, float(wmap.a));
+    mediump float crispSun = smoothstep(0.02, 0.98, float(wmap.a));
     mediump float canopyAO = mix(0.16, 1.0, float(wmap.b));
     mediump float totalAO = v_norm_ao.w * cavAO * canopyAO;
     mediump float baseShadow = mix(crispSun, heroVis, heroMask);
@@ -1366,7 +1373,9 @@ void main() {
     // Only the distant trunk has the low weight tag. Its bark is solid.
     if (abs(v_uv_mat.z - 8.0) < 0.5 && v_uv_mat.w < 0.10)
         tw = vec4(0.25, 0.0, 0.0, 1.0);
-    if (tw.a < cutoff) discard;
+    mediump float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    mediump float lodFade = (abs(v_uv_mat.z - 8.0) < 0.5) ? smoothstep(134.0 * u_lodScale, 152.0 * u_lodScale, dist) : 0.0;
+    if (tw.a < cutoff || ign < lodFade) discard;
 
     highp vec2 r0 = clamp(((v_world_tile.xz - u_casc0.xy) * u_casc0.zw) * 0.5, vec2(0.002), vec2(0.498));
     mediump vec4 wmap = textureLod(u_casc3d, vec3(r0, 1.0 + u_cascSlot0), 0.0);
@@ -1541,6 +1550,7 @@ void main() {
         mediump float mask = 0.0;
         mediump float cavity = 0.0;
         if (isBeast) {
+            q.y = -q.y;
             // Jagged 3-pronged Wendigo claw print + sunken heel pad!
             mediump float heel = length(vec2(q.x * 1.4, (q.y + 0.42) * 1.25)) - 0.52;
             mediump float cl0 = length(vec2((q.x + 0.36) * 2.6, (q.y - 0.34 + 0.14 * q.x) * 1.15)) - 0.32;
@@ -1600,6 +1610,8 @@ uniform highp vec2 u_windOffset;
 uniform mediump float u_cloudCover;
 uniform mediump float u_aurora;
 uniform mediump float u_exposure;
+uniform mediump vec4 u_cloudTuning0; // x=scale, y=shape, z=cover_bias, w=sun_lit
+uniform mediump vec4 u_cloudTuning1; // x=contrast, y=warmth, z=shade
 uniform mediump sampler2D u_skyLut;
 uniform mediump sampler2D u_noiseLut;
 layout(location = 0) out mediump vec4 fragColor;
@@ -1617,18 +1629,23 @@ void main() {
 
     // Tap 2 & 3: Curved-Dome Seamless Cloud Layer (billowy 3D-lit day cumulus + zero night wind-wrap snaps!)
     if (dir.y > 0.004) {
-        mediump vec2 domeUV = dir.xz / (dir.y + 0.14);
+        mediump vec2 domeUV = (dir.xz / (dir.y + 0.14)) * u_cloudTuning0.x;
         mediump float n1 = texture(u_noiseLut, fract(domeUV * 0.11 + u_windOffset)).r;
         mediump float n2 = texture(u_noiseLut, fract(domeUV * 0.28 - u_windOffset * 1.4)).a;
-        mediump float nMix = clamp((n1 * 0.64 + n2 * 0.36 - 0.26) / 0.44, 0.0, 1.0);
-        mediump float cThr = mix(0.66, 0.16, clamp(u_cloudCover, 0.0, 1.0));
-        mediump float cDens = smoothstep(cThr - 0.10, cThr + 0.09, nMix);
+        mediump float puffW = clamp(0.36 * u_cloudTuning0.y, 0.08, 0.65);
+        mediump float nMix = clamp((n1 * (1.0 - puffW) + n2 * puffW - 0.26) / 0.44, 0.0, 1.0);
+        mediump float cThr = clamp(mix(0.66, 0.16, clamp(u_cloudCover + u_cloudTuning0.z, 0.0, 1.0)), 0.05, 0.92);
+        mediump float softW = mix(0.16, 0.05, clamp((u_cloudTuning0.y - 0.4) * 0.6, 0.0, 1.0));
+        mediump float cDens = smoothstep(cThr - softW, cThr + softW * 0.88, nMix);
         mediump float sunR1 = max(dot(dir, u_sunDir), 0.0);
         mediump float sr2 = sunR1 * sunR1;
         mediump float sunRim = sr2 * sr2 * sunR1;
-        mediump float topCrest = clamp(smoothstep(0.15, 0.85, n1) * 0.72 + (1.0 - n2) * 0.28, 0.0, 1.0);
-        mediump vec3 cloudShade = u_shSky * 0.78 + vec3(0.14, 0.18, 0.25) * (1.0 - u_aurora * 0.75);
-        mediump vec3 cloudSun = (vec3(1.18, 1.12, 1.04) * (1.0 - u_aurora * 0.82) + u_shSky * 0.45) + u_sunCol * (0.24 + sunRim * 0.48);
+        mediump float rawCrest = n1 * 0.76 + (1.0 - n2) * 0.24;
+        mediump float topCrest = clamp((smoothstep(0.18, 0.84, rawCrest) - 0.5) * u_cloudTuning1.x + 0.5, 0.0, 1.0);
+        mediump float edgeGlow = cDens * (1.0 - cDens * 0.70);
+        mediump vec3 cloudShade = (u_shSky * 0.64 + vec3(0.10, 0.14, 0.21) * (1.0 - u_aurora * 0.75)) * u_cloudTuning1.z;
+        mediump vec3 warmTint = vec3(1.20 * u_cloudTuning1.y, 1.13 * mix(1.0, u_cloudTuning1.y, 0.45), 1.03 / max(0.65, mix(1.0, u_cloudTuning1.y, 0.4)));
+        mediump vec3 cloudSun = (warmTint * (1.0 - u_aurora * 0.82) + u_shSky * 0.44) + u_sunCol * ((0.26 + sunRim * 0.65 + edgeGlow * sunRim * 0.45) * u_cloudTuning0.w);
         mediump vec3 cloudLit = mix(cloudShade, cloudSun, topCrest);
         // Strictly highp chord-length comparison guarantees 100% round, non-pulsing Sun & Moon across every GPU!
         highp float sunChord = length(hDir - hSun);

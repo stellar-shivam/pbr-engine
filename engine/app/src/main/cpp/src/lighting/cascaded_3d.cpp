@@ -1,6 +1,7 @@
 #include "lighting/cascaded_3d.hpp"
 #include "core/worker_pool.hpp"
 #include "world/height_clipmap.hpp"
+#include "world/village.hpp"
 #include <algorithm>
 #include <cmath>
 #include <thread>
@@ -162,7 +163,17 @@ void Cascaded3DLightMap::solve_2bounce_grid(const CascadeSpec& sp0, const Cascad
                 bool on_tower = ((wx - HeightClipmap::TOWER_X) * (wx - HeightClipmap::TOWER_X) +
                                  (wz - HeightClipmap::TOWER_Z) * (wz - HeightClipmap::TOWER_Z)) < (3.4f * 3.4f * HeightClipmap::LANDMARK_SCALE * HeightClipmap::LANDMARK_SCALE);
                 bool on_bridge = (std::abs(wx - HeightClipmap::BRIDGE_X) < 3.4f && std::abs(wz - bz_c) < 11.2f);
-                if (on_tower || on_bridge) { alb_r = 0.46f; alb_g = 0.33f; alb_b = 0.21f; }
+                bool on_cabin = (std::abs(wx - HeightClipmap::CABIN_X) < 3.1f * HeightClipmap::LANDMARK_SCALE &&
+                                 std::abs(wz - HeightClipmap::CABIN_Z) < 2.6f * HeightClipmap::LANDMARK_SCALE);
+                bool on_village = false;
+                if (std::abs(wx - village::X) < 44.0f && std::abs(wz - village::Z) < 50.0f) {
+                    for (const auto& lot : village::lots) {
+                        float hw = (lot.turn & 1) ? lot.d : lot.w;
+                        float hd = (lot.turn & 1) ? lot.w : lot.d;
+                        if (std::abs(wx - lot.x) < hw && std::abs(wz - lot.z) < hd) { on_village = true; break; }
+                    }
+                }
+                if (on_tower || on_bridge || on_cabin || on_village) { alb_r = 0.46f; alb_g = 0.33f; alb_b = 0.21f; }
 
                 // Cliff/ridge steepness blocks cross-ridge light bleed at low slice
                 float cliff_trans = (ny < 0.78f) ? clampf(0.18f + (ny - 0.35f) * 1.90f, 0.14f, 1.0f) : 1.0f;
@@ -183,6 +194,7 @@ void Cascaded3DLightMap::solve_2bounce_grid(const CascadeSpec& sp0, const Cascad
                     float cell_tr = (s == 0) ? cliff_trans : 1.0f;
                     if (on_tower && s <= 2) cell_tr = std::min(cell_tr, 0.20f);
                     if (on_bridge && s == 0) cell_tr = std::min(cell_tr, 0.25f);
+                    if ((on_cabin || on_village) && s <= 1) cell_tr = std::min(cell_tr, 0.16f);
 
                     for (const auto& l : lights) {
                         float dx = wx - l.wx, dy = vy - l.wy, dz = wz - l.wz;
@@ -553,6 +565,11 @@ void Cascaded3DLightMap::evaluate_block(int cascade_k, const CascadeSpec& sp, in
         for (float end : {-9.25f, 9.25f}) {
             contact(HeightClipmap::BRIDGE_X - sa * end, HeightClipmap::bridge_center_z() + ca * end,
                     1.42f, 0.45f, 0.82f, 0.58f, ca, sa);
+        }
+        for (const auto& lot : village::lots) {
+            float lca = (lot.turn & 1) ? 0.0f : 1.0f;
+            float lsa = (lot.turn & 1) ? 1.0f : 0.0f;
+            contact(lot.x, lot.z, lot.w, lot.d, 1.45f, 0.42f, lca, lsa);
         }
     }
 

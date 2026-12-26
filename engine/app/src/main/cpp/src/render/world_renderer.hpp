@@ -21,6 +21,7 @@ namespace taiga {
 struct EngineSettings {
     bool is_flying = false;
     bool pom_enabled = false;
+    bool fur_enabled = false;
     bool menu_open = false;
     bool sun_rays_on = true;
     bool refl_on = true;
@@ -47,13 +48,25 @@ struct EngineSettings {
     bool is_hauling = false;
     bool frozen_river = true;
     int32_t thermal_rung = 0;
+    float fov_deg = 66.05f;
+    float exposure_mul = 0.500f;
+    float wind_mul = 3.000f;
+    float blur_mul = 1.004f;
+    float cloud_scale = 2.500f;
+    float cloud_shape = 1.224f;
+    float cloud_cover_bias = -0.393f;
+    float cloud_sun_lit = 1.220f;
+    float cloud_contrast = 1.002f;
+    float cloud_warmth = 1.206f;
+    float cloud_shade = 1.005f;
+    float cloud_speed = 1.0f;
     float lod_scale() const {
         static constexpr float kLod[3] = {1.0f, 1.55f, 2.25f};
         return kLod[lod_level < 0 ? 0 : (lod_level > 2 ? 2 : lod_level)];
     }
     float blur_strength() const {
         static constexpr float kBlur[4] = {0.0f, 0.45f, 0.85f, 1.35f};
-        return kBlur[blur_level < 0 ? 0 : (blur_level > 3 ? 3 : blur_level)];
+        return kBlur[blur_level < 0 ? 0 : (blur_level > 3 ? 3 : blur_level)] * blur_mul;
     }
 };
 
@@ -115,7 +128,7 @@ private:
     bool refl_blend_ = false;
     double refl_origin_x_ = 0, refl_origin_z_ = 0;
     GLuint refl_depth_rb_ = 0;
-    bool ensure_refl_fbo(int32_t w = 224, int32_t h = 104);
+    bool ensure_refl_fbo(int32_t w = 320, int32_t h = 148);
     void destroy_refl_fbo();
 
     bool has_prev_cam_ = false;
@@ -156,6 +169,7 @@ private:
     struct SkyLocs {
         GLint invViewProj = -1, camPos = -1, sunDir = -1, sunCol = -1, shSky = -1;
         GLint windOffset = -1, cloudCover = -1, aurora = -1, exposure = -1;
+        GLint cloudTuning0 = -1, cloudTuning1 = -1;
     } uS_;
 
     struct WeatherLocs {

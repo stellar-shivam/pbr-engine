@@ -140,19 +140,19 @@ void WorldRenderer::destroy_refl_fbo() {
     if (refl_depth_rb_) { glDeleteRenderbuffers(1, &refl_depth_rb_); refl_depth_rb_ = 0; }
 }
 
-bool WorldRenderer::init(GlContext& gl_ctx, AAssetManager* /*asset_mgr*/) {
-    prog_world_   = gl_ctx.compile_or_load_program("world_v83", shaders::kVS_World, shaders::kFS_World);
-    prog_terrain_ = gl_ctx.compile_or_load_program("terrain_v1", shaders::kVS_World, shaders::kFS_Terrain);
-    prog_cutout_  = gl_ctx.compile_or_load_program("cutout_v45", shaders::kVS_World, shaders::kFS_CutoutTwig);
+bool WorldRenderer::init(GlContext& gl_ctx, AAssetManager* asset_mgr) {
+    prog_world_   = gl_ctx.compile_or_load_program("world_v88", shaders::kVS_World, shaders::kFS_World);
+    prog_terrain_ = gl_ctx.compile_or_load_program("terrain_v2", shaders::kVS_World, shaders::kFS_Terrain);
+    prog_cutout_  = gl_ctx.compile_or_load_program("cutout_v48", shaders::kVS_World, shaders::kFS_CutoutTwig);
     prog_depth_   = gl_ctx.compile_or_load_program("depth_v6", shaders::kVS_DepthHero, shaders::kFS_DepthEmpty);
-    prog_decal_   = gl_ctx.compile_or_load_program("decal_v10", shaders::kVS_ContactDecal, shaders::kFS_ContactDecal);
-    prog_sky_     = gl_ctx.compile_or_load_program("sky_v9", shaders::kVS_Fullscreen, shaders::kFS_SkyClouds);
+    prog_decal_   = gl_ctx.compile_or_load_program("decal_v11", shaders::kVS_ContactDecal, shaders::kFS_ContactDecal);
+    prog_sky_     = gl_ctx.compile_or_load_program("sky_v12", shaders::kVS_Fullscreen, shaders::kFS_SkyClouds);
     prog_weather_ = gl_ctx.compile_or_load_program("weather_v9", shaders::kVS_Weather, shaders::kFS_Weather);
     prog_shafts_  = gl_ctx.compile_or_load_program("shafts_v5", shaders::kVS_SunShafts, shaders::kFS_SunShafts);
     prog_post_    = gl_ctx.compile_or_load_program("post_v5", shaders::kVS_Fullscreen, shaders::kFS_PostMotion);
     prog_hud_     = gl_ctx.compile_or_load_program("hud_v8", shaders::kVS_Hud, shaders::kFS_Hud);
     glGenVertexArrays(1, &empty_vao_);
-    meshes_.init_gl();
+    meshes_.init_gl(asset_mgr);
     scratch_inst_.reserve(8192);
     scratch_decals_.reserve(512);
 
@@ -284,6 +284,8 @@ bool WorldRenderer::init(GlContext& gl_ctx, AAssetManager* /*asset_mgr*/) {
         uS_.cloudCover  = glGetUniformLocation(prog_sky_, "u_cloudCover");
         uS_.aurora      = glGetUniformLocation(prog_sky_, "u_aurora");
         uS_.exposure    = glGetUniformLocation(prog_sky_, "u_exposure");
+        uS_.cloudTuning0 = glGetUniformLocation(prog_sky_, "u_cloudTuning0");
+        uS_.cloudTuning1 = glGetUniformLocation(prog_sky_, "u_cloudTuning1");
         glUniform1i(glGetUniformLocation(prog_sky_, "u_skyLut"), 0);
         glUniform1i(glGetUniformLocation(prog_sky_, "u_noiseLut"), 1);
     }
@@ -560,14 +562,14 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
         rz.m[4] = -sr; rz.m[5] = cr;
         view = mat4_mul(rz, view);
     }
-    Mat4 proj = mat4_persp(46.0f * (3.14159265f / 180.0f), aspect, 0.3f, 540.0f);
+    Mat4 proj = mat4_persp(cfg.fov_deg * (3.14159265f / 180.0f), aspect, 0.3f, 540.0f);
     Mat4 vp = mat4_mul(proj, view);
     Mat4 inv_vp = Mat4::identity();
     mat4_invert(vp, inv_vp);
 
     uint32_t draws = 0;
     village_tris_ = 0;
-    float wind_mul = (weather.state().particle_intensity > 0.5f) ? 2.6f : 1.0f;
+    float wind_mul = ((weather.state().particle_intensity > 0.5f) ? 2.6f : 1.0f) * cfg.wind_mul;
 
     // -------------------------------------------------------------------------
     // PASS 1: Ultra-Focused 768x768 Hero Dynamic Shadow Pass (28m behind .. 40m ahead!)
@@ -698,7 +700,7 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
         glUniform2f(L.windOffset, atmo.cloud_wind_offset.x, atmo.cloud_wind_offset.y);
         glUniform4f(L.weatherVec, atmo.cloud_cover, atmo.wetness, fog_start, fog_end);
         glUniform4f(L.coldSnap, cfg.stat_cold_snap, atmo.snow_accum, atmo.light_glare, cfg.frozen_river ? 1.0f : 0.0f);
-        glUniform1f(L.exposure, atmo.cpu_exposure);
+        glUniform1f(L.exposure, atmo.cpu_exposure * cfg.exposure_mul);
         for (int i = 0; i < 4; ++i) {
             const auto& sp = c3d.cascade(i);
             const auto& psp = c3d.prev_cascade(i);
@@ -870,8 +872,8 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
             glBindTexture(GL_TEXTURE_2D, mobs.bone_tex());
             draws++;
         }
-        // Adaptive mobile-friendly shell fur pass: CPU distance-gated + thermal-rung scaled (0 draws when far or throttled!)
-        const int num_shells = (cfg.thermal_rung >= 2) ? 0 : ((cfg.thermal_rung == 1) ? 8 : 12);
+        // Adaptive mobile-friendly shell fur pass: disabled by default on mobile (fur_enabled=false) to save 12 discard draws!
+        const int num_shells = (!cfg.fur_enabled || cfg.thermal_rung >= 2) ? 0 : ((cfg.thermal_rung == 1) ? 8 : 12);
         if (!is_refl_pass && num_shells > 0) {
             bool mob_near = false;
             for (const auto& mb : mobs.mobs()) {
@@ -973,7 +975,7 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
     // Keep each color buffer paired with its own reflection camera.
     if (!water_in_view || refl_origin_x_ != origin.origin_x || refl_origin_z_ != origin.origin_z)
         has_refl_cache_ = false;
-    if (water_in_view && ensure_refl_fbo(224, 104)) {
+    if (water_in_view && ensure_refl_fbo(320, 148)) {
         const bool compatible = has_refl_cache_ && std::abs(water_plane_y - refl_cached_y_) < 0.01f;
         const bool need_refl = !compatible || frame_idx - refl_frame_ >= 4u
             || std::abs(origin.rel_pos.y - refl_cached_pos_.y) > 0.65f
@@ -1004,7 +1006,7 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
                 glBindFramebuffer(GL_FRAMEBUFFER, refl_fbo_);
                 std::swap(refl_tex_, refl_history_);
                 glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, refl_tex_, 0);
-                glViewport(0, 0, 224, 104);
+                glViewport(0, 0, 320, 148);
                 glClearColor(atmo.horizon_col.x, atmo.horizon_col.y, atmo.horizon_col.z, 1.0f);
                 glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
                 glDisable(GL_BLEND); glDisable(GL_CULL_FACE);
@@ -1017,10 +1019,12 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
                 glUniform3f(uS_.sunDir, atmo.sun_dir.x, atmo.sun_dir.y, atmo.sun_dir.z);
                 glUniform3f(uS_.sunCol, atmo.sun_col.x, atmo.sun_col.y, atmo.sun_col.z);
                 glUniform3f(uS_.shSky, atmo.sh_sky.x, atmo.sh_sky.y, atmo.sh_sky.z);
-                glUniform2f(uS_.windOffset, atmo.cloud_wind_offset.x, atmo.cloud_wind_offset.y);
+                glUniform2f(uS_.windOffset, atmo.cloud_wind_offset.x * cfg.cloud_speed, atmo.cloud_wind_offset.y * cfg.cloud_speed);
                 glUniform1f(uS_.cloudCover, atmo.cloud_cover);
                 glUniform1f(uS_.aurora, atmo.cloud_cover > 0.8f ? 0.0f : atmo.night_aurora);
                 glUniform1f(uS_.exposure, atmo.cpu_exposure);
+                glUniform4f(uS_.cloudTuning0, cfg.cloud_scale, cfg.cloud_shape, cfg.cloud_cover_bias, cfg.cloud_sun_lit);
+                glUniform4f(uS_.cloudTuning1, cfg.cloud_contrast, cfg.cloud_warmth, cfg.cloud_shade, 0.0f);
                 glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, weather.sky_lut_tex());
                 glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, pak.noise_lut());
                 glBindVertexArray(empty_vao_); glDrawArrays(GL_TRIANGLES, 0, 3); draws++;
@@ -1030,7 +1034,7 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
                 glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D_ARRAY, pak.pbr_array());
                 glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D_ARRAY, c3d.texture());
                 glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, pak.noise_lut());
-                draw_opaque_world(refl_obl_vp, refl_cam, 104.0f, true);
+                draw_opaque_world(refl_obl_vp, refl_cam, 148.0f, true);
 
                 const GLenum disc_r[1] = {GL_DEPTH_ATTACHMENT};
                 glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, disc_r);
@@ -1123,7 +1127,7 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
         glUniform1f(uC_.time, time_sec);
         glUniform1f(uC_.windMul, wind_mul);
         glUniform1i(uC_.biomeRow, atmo.biome_row);
-        glUniform1f(uC_.exposure, atmo.cpu_exposure);
+        glUniform1f(uC_.exposure, atmo.cpu_exposure * cfg.exposure_mul);
         const auto& sp0 = c3d.cascade(0);
         glUniform4f(uC_.casc0, sp0.min_x - origin.origin_x, sp0.min_z - origin.origin_z, sp0.inv_span, sp0.inv_span);
         glUniform1f(uC_.cascSlot0, static_cast<float>(c3d.cur_slot(0) * 4));
@@ -1228,10 +1232,12 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
     glUniform3f(uS_.sunDir, atmo.sun_dir.x, atmo.sun_dir.y, atmo.sun_dir.z);
     glUniform3f(uS_.sunCol, atmo.sun_col.x, atmo.sun_col.y, atmo.sun_col.z);
     glUniform3f(uS_.shSky, atmo.sh_sky.x, atmo.sh_sky.y, atmo.sh_sky.z);
-    glUniform2f(uS_.windOffset, atmo.cloud_wind_offset.x, atmo.cloud_wind_offset.y);
+    glUniform2f(uS_.windOffset, atmo.cloud_wind_offset.x * cfg.cloud_speed, atmo.cloud_wind_offset.y * cfg.cloud_speed);
     glUniform1f(uS_.cloudCover, atmo.cloud_cover);
     glUniform1f(uS_.aurora, atmo.cloud_cover > 0.8f ? 0.0f : atmo.night_aurora);
     glUniform1f(uS_.exposure, atmo.cpu_exposure);
+    glUniform4f(uS_.cloudTuning0, cfg.cloud_scale, cfg.cloud_shape, cfg.cloud_cover_bias, cfg.cloud_sun_lit);
+    glUniform4f(uS_.cloudTuning1, cfg.cloud_contrast, cfg.cloud_warmth, cfg.cloud_shade, 0.0f);
     glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, weather.sky_lut_tex());
     glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, pak.noise_lut());
     glBindVertexArray(empty_vao_); glDrawArrays(GL_TRIANGLES, 0, 3); draws++;

@@ -2,6 +2,10 @@
 #include "world/village.hpp"
 #include "render/mesh_archetypes.hpp"
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
 
 namespace taiga {
 
@@ -315,37 +319,36 @@ StaticInstancedMesh build_village() {
                 float span=end?w:d;
                 panel(end,-span,span,-1.25f,0.46f,0,1,0.64f);
                 panel(end,-span,span,0.46f,h,0,l.chapel || id%5==2 ? 1:9,tone);
-                for (float edge : {-1.0f,1.0f}) {
-                    float jamb=edge*(span-0.12f);
-                    panel(end,jamb-0.12f,jamb+0.12f,0.38f,h,0.04f,9,0.28f);
-                }
-                if (h>4) panel(end,-span,span,2.96f,3.15f,0.04f,9,0.23f);
-                panel(end,-span,span,h-0.24f,h,0.035f,9,0.34f);
                 for (float s : {-1.0f,1.0f}) {
                     float x=s*span*0.58f, y=l.chapel ? 2.2f : 1.65f;
                     float r=l.chapel ? 1.12f : 0.65f;
-                    panel(end,x-0.66f,x+0.66f,y-r-0.13f,y+r+0.13f,0.045f,9,0.25f);
-                    if (id%3!=1) {
-                        panel(end,x-1.04f,x-0.68f,y-r,y+r,0.06f,9,0.43f);
-                        panel(end,x+0.68f,x+1.04f,y-r,y+r,0.06f,9,0.43f);
-                    }
-                    panel(end,x-0.71f,x+0.71f,y-r-0.15f,y-r-0.07f,0.075f,3,0.76f);
-                    panel(end,x-0.53f,x+0.53f,y-r,y+r,0.065f,
+                    auto wpt = [&](float t, float wy, float out) {
+                        return end ? point(side*t, wy, side*(d+out)) : point(side*(w+out), wy, -side*t);
+                    };
+                    // 3D projecting window lintel, snow-dusted sill, and side jambs!
+                    beam(wpt(x-0.66f, y+r+0.09f, 0.06f), wpt(x+0.66f, y+r+0.09f, 0.06f), 0.09f);
+                    beam(wpt(x-0.70f, y-r-0.09f, 0.08f), wpt(x+0.70f, y-r-0.09f, 0.08f), 0.09f);
+                    beam(wpt(x-0.58f, y-r, 0.05f), wpt(x-0.58f, y+r, 0.05f), 0.065f);
+                    beam(wpt(x+0.58f, y-r, 0.05f), wpt(x+0.58f, y+r, 0.05f), 0.065f);
+                    panel(end,x-0.53f,x+0.53f,y-r,y+r,0.035f,
                           (l.chapel || (id + int(s) + int(side) + int(end))%3) ? 14:11,0.48f);
                 }
             }
             face(point(-side*w,h,side*d),point(side*w,h,side*d),point(0,peak,side*d),
                  point(0,peak,side*d),9,tone*0.87f,true);
+            // Protruding 3D ridge beam & eave purlin ends for crisp roof silhouette
+            beam(point(0,peak-0.08f,side*(d+0.02f)),point(0,peak-0.08f,side*(d+0.62f)),0.13f);
             for (float s : {-1.0f,1.0f}) {
-                auto brace=[&](float x,float y){return point(side*s*x,y,side*(d+0.09f));};
-                Vec3 a=brace(w*0.85f,h), b=brace(w*0.28f,h+l.rise*0.63f), t{0,0.17f,0};
-                if (s<0) std::swap(a,b);
-                face(a,b,b+t,a+t,9,0.26f);
+                beam(point(side*s*w*0.52f,h+l.rise*0.44f,side*(d+0.02f)),
+                     point(side*s*w*0.52f,h+l.rise*0.44f,side*(d+0.52f)),0.10f);
             }
-            panel(true,-0.85f,0.85f,-0.18f,2.72f,0.05f,9,0.23f);
-            panel(true,-0.68f,0.68f,-0.14f,2.53f,0.071f,9,0.58f);
+            // 3D doorway jambs, lintel, stone threshold step, and recessed plank door
+            beam(point(side*-0.74f, -0.10f, side*(d+0.07f)), point(side*-0.74f, 2.58f, side*(d+0.07f)), 0.095f);
+            beam(point(side* 0.74f, -0.10f, side*(d+0.07f)), point(side* 0.74f, 2.58f, side*(d+0.07f)), 0.095f);
+            beam(point(side*-0.86f,  2.60f, side*(d+0.08f)), point(side* 0.86f, 2.60f, side*(d+0.08f)), 0.11f);
+            beam(point(side*-0.88f, -0.16f, side*(d+0.14f)), point(side* 0.88f,-0.16f, side*(d+0.14f)), 0.14f, 1);
+            panel(true,-0.64f,0.64f,-0.08f,2.48f,0.035f,9,0.58f);
             panel(true,-0.36f,0.36f,h+0.34f,h+1.13f,0.05f,id%3 ? 11:14,0.35f);
-            panel(true,-0.53f,0.53f,1.84f,2.04f,0.082f,9,0.24f);
             float ridge=peak+0.18f, drip=h-0.55f*l.rise/w+0.18f;
             Vec3 a=point(0,ridge,side*(d+0.55f)), b=point(side*(w+0.55f),drip,side*(d+0.55f));
             Vec3 c=point(side*(w+0.55f),drip,-side*(d+0.55f)), e=point(0,ridge,-side*(d+0.55f));
@@ -356,16 +359,20 @@ StaticInstancedMesh build_village() {
                 Vec3 drop{0,0.26f,0};
                 face(edge.first-drop,edge.second-drop,edge.second,edge.first,9,0.50f);
             }
-            if (id%2==0) beam(point(side*w,0,d),point(side*w,h,d),0.13f);
+            beam(point(side*w,0,d),point(side*w,h,d),0.14f);
         }
         if (!l.chapel) {
             float x=(id%2 ? -1:1)*w*0.51f;
-            beam(point(x,h,-1),point(x,peak+0.56f,-1),0.37f,1);
-            beam(point(x,peak+0.56f,-1),point(x,peak+0.74f,-1),0.47f,3);
+            beam(point(x,h,-1),point(x,peak+0.68f,-1),0.38f,1);
+            beam(point(x,peak+0.68f,-1),point(x,peak+0.88f,-1),0.48f,3);
             if (id%3!=1) {
-                beam(point(-1.2f,2.94f,d+0.08f),point(1.2f,2.94f,d+0.08f),0.14f);
-                face(point(-1.28f,2.8f,d+1),point(1.28f,2.8f,d+1),
-                     point(1.28f,3.18f,d),point(-1.28f,3.18f,d),3,0.91f);
+                // 3D front porch posts + pitched porch awning roof
+                for (float px : {-1.15f, 1.15f}) {
+                    beam(point(px, 0.0f, d+0.92f), point(px, 2.75f, d+0.92f), 0.09f);
+                }
+                beam(point(-1.25f,2.78f,d+0.92f),point(1.25f,2.78f,d+0.92f),0.11f);
+                face(point(-1.32f,2.76f,d+1.06f),point(1.32f,2.76f,d+1.06f),
+                     point(1.32f,3.24f,d),point(-1.32f,3.24f,d),3,0.91f);
             }
         } else {
             // Stone belfry, recessed louvers and a steep four-sided spire.
@@ -457,7 +464,7 @@ void MeshArchetypeStore::upload_inst_vbo(GLuint inst_vbo, const float* float4_da
     glBindBuffer(GL_ARRAY_BUFFER, 0);
 }
 
-void MeshArchetypeStore::init_gl() {
+void MeshArchetypeStore::init_gl(AAssetManager* asset_mgr) {
     // 1. 20 Concentric Square Clipmap Terrain Quadrant Sectors (seamlessly out to 360m radius!)
     struct LvSpec { float step; int r_in; int r_out; };
     constexpr LvSpec kLevels[5] = {{1.0f, 0, 16}, {2.0f, 16, 48}, {4.0f, 48, 112}, {8.0f, 112, 224}, {16.0f, 224, 384}};

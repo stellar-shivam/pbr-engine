@@ -104,15 +104,15 @@ void GameSimulation::step_and_render(float dt_sec, const PlayerInput& input, GlC
         sun_az_rad_ = 0.88f + ph * 0.28f;
     }
 
-    target_yaw_ += input.look_dx * 0.004f;
-    target_pitch_ = clampf(target_pitch_ - input.look_dy * 0.004f, -1.55f, 1.55f);
-    float rot_smooth = 1.0f - std::exp(-24.0f * dt_sec);
+    target_yaw_ += input.look_dx * feel_.look_sens;
+    target_pitch_ = clampf(target_pitch_ - input.look_dy * feel_.look_sens, -1.55f, 1.55f);
+    float rot_smooth = 1.0f - std::exp(-feel_.rot_smooth * dt_sec);
     yaw_ += (target_yaw_ - yaw_) * rot_smooth;
     pitch_ += (target_pitch_ - pitch_) * rot_smooth;
 
     float fx = std::sin(yaw_), fz = -std::cos(yaw_);
     float rx = std::cos(yaw_), rz = std::sin(yaw_);
-    float spd = (walk_grounded_ ? 4.5f * coop_.haul_speed_multiplier() : 18.0f) * dt_sec;
+    float spd = (walk_grounded_ ? feel_.walk_speed * coop_.haul_speed_multiplier() : feel_.fly_speed) * dt_sec;
     float cp = std::cos(pitch_), sp = std::sin(pitch_);
     double nx = origin_.world_x + ((walk_grounded_ ? fx : fx * cp) * input.move_forward + rx * input.move_right) * spd;
     double nz = origin_.world_z + ((walk_grounded_ ? fz : fz * cp) * input.move_forward + rz * input.move_right) * spd;
@@ -348,6 +348,18 @@ void GameSimulation::step_and_render(float dt_sec, const PlayerInput& input, GlC
     settings_.pom_enabled = pom_enabled_;
     settings_.auto_day_cycle = auto_day_cycle_;
     settings_.weather_idx = static_cast<int32_t>(weather_);
+    settings_.fov_deg = feel_.fov_deg;
+    settings_.exposure_mul = feel_.exposure_mul;
+    settings_.wind_mul = feel_.wind_mul;
+    settings_.blur_mul = feel_.blur_mul;
+    settings_.cloud_scale = feel_.cloud_scale;
+    settings_.cloud_shape = feel_.cloud_shape;
+    settings_.cloud_cover_bias = feel_.cloud_cover_bias;
+    settings_.cloud_sun_lit = feel_.cloud_sun_lit;
+    settings_.cloud_contrast = feel_.cloud_contrast;
+    settings_.cloud_warmth = feel_.cloud_warmth;
+    settings_.cloud_shade = feel_.cloud_shade;
+    settings_.cloud_speed = feel_.cloud_speed;
     settings_.biome_row = biome_row_;
 
     float vx_pre = static_cast<float>(origin_.world_x - prev_wx_) / std::max(0.004f, dt_sec);
@@ -402,6 +414,18 @@ void GameSimulation::step_and_render(float dt_sec, const PlayerInput& input, GlC
             audio_.play_3d(CLIP_BEAST_RUMBLE, ev.pos, 0.50f * beast.aggro, 0.92f, false, 0.015f);
         }
     }
+    settings_.fov_deg = feel_.fov_deg;
+    settings_.exposure_mul = feel_.exposure_mul;
+    settings_.wind_mul = feel_.wind_mul;
+    settings_.blur_mul = feel_.blur_mul;
+    settings_.cloud_scale = feel_.cloud_scale;
+    settings_.cloud_shape = feel_.cloud_shape;
+    settings_.cloud_cover_bias = feel_.cloud_cover_bias;
+    settings_.cloud_sun_lit = feel_.cloud_sun_lit;
+    settings_.cloud_contrast = feel_.cloud_contrast;
+    settings_.cloud_warmth = feel_.cloud_warmth;
+    settings_.cloud_shade = feel_.cloud_shade;
+    settings_.cloud_speed = feel_.cloud_speed;
     settings_.biome_row = biome_row_;
 
     Vec3 flash_dir = {fx * cp, sp, fz * cp};
@@ -628,9 +652,9 @@ void GameSimulation::step_and_render(float dt_sec, const PlayerInput& input, GlC
     }
 
     // Distance-Synchronized Wendigo Seismic Footstep Camera Shake (applied strictly to render view matrix!)
-    float shake_yaw = std::sin(quake_phase_ * 1.15f) * 0.0085f * beast_quake_;
-    float shake_pitch = std::abs(std::sin(quake_phase_)) * -0.014f * beast_quake_;
-    float shake_roll = std::cos(quake_phase_ * 0.85f) * 0.016f * beast_quake_;
+    float shake_yaw = std::sin(quake_phase_ * 1.15f) * 0.0085f * beast_quake_ * feel_.shake_mul;
+    float shake_pitch = std::abs(std::sin(quake_phase_)) * -0.014f * beast_quake_ * feel_.shake_mul;
+    float shake_roll = std::cos(quake_phase_ * 0.85f) * 0.016f * beast_quake_ * feel_.shake_mul;
 
     Vec3 nearest_camp{4.6f, cfy - 0.35f, 13.8f};
     settings_.thermal_rung = hwc.rung();

@@ -2,6 +2,7 @@
 // 20-Byte Quantized GE8320 Vertex Layouts & Instanced Archetype Builder
 #include "core/neon_math.hpp"
 #include <GLES3/gl3.h>
+#include <android/asset_manager.h>
 #include <cstdint>
 #include <vector>
 
@@ -46,7 +47,7 @@ struct HorizonWedgeMesh {
 
 class MeshArchetypeStore {
 public:
-    void init_gl();
+    void init_gl(AAssetManager* asset_mgr = nullptr);
     void destroy_gl();
 
     StaticBatch terrain_batch, horizon_batch;

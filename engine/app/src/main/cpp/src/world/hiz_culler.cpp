@@ -223,19 +223,14 @@ void HiZCuller::evaluate(const OriginState& origin, float yaw, float pitch, Vec3
     }
     if (lod1_all.size() != original_lod1) std::sort(lod1_all.begin(), lod1_all.end(), cmp_d);
 
-    size_t lod1_limit = (li == 0) ? ((cap <= 56000u) ? 58u : 68u) : (li == 1 ? 110u : 160u);
-    size_t max_lod1 = std::min<size_t>(lod1_all.size(), lod1_limit);
-    size_t demote_lod1_start = max_lod1;
-
-    // Fine-grained 128x16 (~2.8 deg) angular overdraw cap: only cull distant lod2 (>55m)
-    // when 4+ closer crowns stack along the exact same narrow sightline.
+    // Far-tree only (lod2 > 55m) 128x16 (~2.8 deg) angular overdraw cap: leaves lod0 & lod1 100% untouched!
     uint8_t crown_bins[128 * 16]{};
     auto bin_idx = [&](const RenderInstItem& it) -> int {
         float dx = it.rx - origin.rel_pos.x;
         float dz = it.rz - origin.rel_pos.z;
         float dy = (it.y + it.height * 0.6f) - origin.rel_pos.y;
         float d = std::max(it.dist, 1.0f);
-        float az = std::atan2(dz, dx) + 3.14159265f; // 0 .. 2pi
+        float az = std::atan2(dz, dx) + 3.14159265f;
         int ab = std::clamp(static_cast<int>(az * (128.0f / 6.2831853f)), 0, 127);
         int eb = std::clamp(static_cast<int>(((dy / d) + 0.50f) * 16.0f), 0, 15);
         return eb * 128 + ab;
@@ -245,6 +240,9 @@ void HiZCuller::evaluate(const OriginState& origin, float yaw, float pitch, Vec3
         if (crown_bins[b] < 250) crown_bins[b]++;
     }
 
+    size_t lod1_limit = (li == 0) ? ((cap <= 56000u) ? 58u : 68u) : (li == 1 ? 110u : 160u);
+    size_t max_lod1 = std::min<size_t>(lod1_all.size(), lod1_limit);
+    size_t demote_lod1_start = max_lod1;
     for (size_t i = 0; i < max_lod1; ++i) {
         const auto& it = lod1_all[i];
         if (left < 112) { demote_lod1_start = i; break; }

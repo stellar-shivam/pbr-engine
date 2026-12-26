@@ -48,6 +48,27 @@ struct PlayerInput {
     bool toggle_pause = false;
 };
 
+struct FeelConfig {
+    float walk_speed = 4.014f;
+    float fly_speed = 24.79f;
+    float look_sens = 0.00400f;
+    float rot_smooth = 16.65f;
+    float fov_deg = 66.05f;
+    float shake_mul = 2.387f;
+    float wind_mul = 3.000f;
+    float blur_mul = 1.004f;
+    float exposure_mul = 0.500f;
+    // Cloud tuning
+    float cloud_scale = 2.500f;
+    float cloud_shape = 1.224f;
+    float cloud_cover_bias = -0.393f;
+    float cloud_sun_lit = 1.220f;
+    float cloud_contrast = 1.002f;
+    float cloud_warmth = 1.206f;
+    float cloud_shade = 1.005f;
+    float cloud_speed = 1.0f;
+};
+
 class GameSimulation {
 public:
     bool init(AAssetManager* mgr, GlContext& gl, HwcDisplayGovernor& hwc);
@@ -83,7 +104,11 @@ public:
     double world_y() const { return origin_.world_y; }
     double world_z() const { return origin_.world_z; }
 
+    FeelConfig& feel() { return feel_; }
+    const FeelConfig& feel() const { return feel_; }
+
 private:
+    FeelConfig feel_;
     WorkerPool workers_{1};
     OriginState origin_{};
     HeightClipmap height_clip_;
