@@ -96,9 +96,27 @@ bool PakAssetStore::load_and_init_gl(AAssetManager* mgr, const char* pak_filenam
                 for (uint32_t x = 0; x < ns; ++x) {
                     uint32_t i0 = ((y * 2) * s + (x * 2)) * 4u;
                     uint32_t i1 = i0 + 4u, i2 = i0 + s * 4u, i3 = i2 + 4u;
-                    for (int c = 0; c < 4; ++c) {
-                        next[(y * ns + x) * 4u + c] = static_cast<uint8_t>((cur[i0 + c] + cur[i1 + c] + cur[i2 + c] + cur[i3 + c]) >> 2);
+                    // R = height/AO box filter
+                    uint32_t rSum = cur[i0 + 0] + cur[i1 + 0] + cur[i2 + 0] + cur[i3 + 0];
+                    next[(y * ns + x) * 4u + 0] = static_cast<uint8_t>(rSum >> 2);
+                    // Toksvig / Valve normal-variance mip filtering: fold lost normal length into roughness (G).
+                    float nxSum = 0.0f, nySum = 0.0f, nzSum = 0.0f;
+                    const uint32_t idx[4] = {i0, i1, i2, i3};
+                    for (uint32_t k : idx) {
+                        float nx = (cur[k + 2] / 255.0f) * 2.0f - 1.0f;
+                        float ny = (cur[k + 3] / 255.0f) * 2.0f - 1.0f;
+                        float nz = std::sqrt(std::max(0.0f, 1.0f - nx * nx - ny * ny));
+                        nxSum += nx; nySum += ny; nzSum += nz;
                     }
+                    float ax = nxSum * 0.25f, ay = nySum * 0.25f, az = nzSum * 0.25f;
+                    float avgLen = std::sqrt(ax * ax + ay * ay + az * az);
+                    float rBase = ((cur[i0 + 1] + cur[i1 + 1] + cur[i2 + 1] + cur[i3 + 1]) * 0.25f) / 255.0f;
+                    float tokVar = std::max(0.0f, 1.0f - avgLen);
+                    float rOut = std::sqrt(std::min(1.0f, rBase * rBase + tokVar * 0.65f));
+                    next[(y * ns + x) * 4u + 1] = static_cast<uint8_t>(std::min(255.0f, std::max(0.0f, rOut * 255.0f + 0.5f)));
+                    if (avgLen > 1e-4f) { ax /= avgLen; ay /= avgLen; }
+                    next[(y * ns + x) * 4u + 2] = static_cast<uint8_t>(std::min(255.0f, std::max(0.0f, (ax * 0.5f + 0.5f) * 255.0f + 0.5f)));
+                    next[(y * ns + x) * 4u + 3] = static_cast<uint8_t>(std::min(255.0f, std::max(0.0f, (ay * 0.5f + 0.5f) * 255.0f + 0.5f)));
                 }
             }
             cur.swap(next);

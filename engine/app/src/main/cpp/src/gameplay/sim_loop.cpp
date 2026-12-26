@@ -157,21 +157,27 @@ void GameSimulation::step_and_render(float dt_sec, const PlayerInput& input, GlC
     }
     if (HeightClipmap::river_perp_dist(static_cast<float>(nx), static_cast<float>(nz)) < HeightClipmap::river_half_width(static_cast<float>(nx)) &&
         ground_y < HeightClipmap::RIVER_Y - 0.04f) {
-        float thin = HeightClipmap::thin_ice_factor(static_cast<float>(nx), static_cast<float>(nz));
-        if (walk_grounded_ && !on_bridge_ && thin > 0.70f) {
-            thin_ice_accum_ += dt_sec * 1.35f;
-            if (thin_ice_accum_ > 0.25f && ice_crack_cd_ <= 0.0f) {
-                audio_.play_3d(CLIP_TWIG_SNAP, {static_cast<float>(nx), HeightClipmap::RIVER_Y, static_cast<float>(nz)}, 0.75f, 0.58f, false, 0.04f);
-                ice_crack_cd_ = 1.1f;
-            }
-        } else {
-            thin_ice_accum_ = std::max(0.0f, thin_ice_accum_ - dt_sec * 1.0f);
-        }
-        if (thin > 0.70f && thin_ice_accum_ > 0.85f) {
+        if (!settings_.frozen_river) {
             floor_y = std::max(floor_y, HeightClipmap::RIVER_Y - 0.82f);
             in_water_y = HeightClipmap::RIVER_Y;
+            thin_ice_accum_ = 0.0f;
         } else {
-            floor_y = std::max(floor_y, HeightClipmap::RIVER_Y);
+            float thin = HeightClipmap::thin_ice_factor(static_cast<float>(nx), static_cast<float>(nz));
+            if (walk_grounded_ && !on_bridge_ && thin > 0.70f) {
+                thin_ice_accum_ += dt_sec * 1.35f;
+                if (thin_ice_accum_ > 0.25f && ice_crack_cd_ <= 0.0f) {
+                    audio_.play_3d(CLIP_TWIG_SNAP, {static_cast<float>(nx), HeightClipmap::RIVER_Y, static_cast<float>(nz)}, 0.75f, 0.58f, false, 0.04f);
+                    ice_crack_cd_ = 1.1f;
+                }
+            } else {
+                thin_ice_accum_ = std::max(0.0f, thin_ice_accum_ - dt_sec * 1.0f);
+            }
+            if (thin > 0.70f && thin_ice_accum_ > 0.85f) {
+                floor_y = std::max(floor_y, HeightClipmap::RIVER_Y - 0.82f);
+                in_water_y = HeightClipmap::RIVER_Y;
+            } else {
+                floor_y = std::max(floor_y, HeightClipmap::RIVER_Y);
+            }
         }
     } else {
         thin_ice_accum_ = std::max(0.0f, thin_ice_accum_ - dt_sec * 1.2f);
@@ -329,7 +335,7 @@ void GameSimulation::step_and_render(float dt_sec, const PlayerInput& input, GlC
     std::vector<LocalLightInject> static_lights;
     float flick = 0.88f + std::sin(time_sec_ * 14.0f) * 0.08f + std::sin(time_sec_ * 23.0f) * 0.06f;
     float cfy = HeightClipmap::terrain_height(4.6f, 13.8f) + 0.35f;
-    static_lights.push_back({4.6f, cfy, 13.8f, 14.5f, 3.15f * flick, 1.05f * flick, 0.16f * flick});
+    static_lights.push_back({4.6f, cfy, 13.8f, 14.5f, 2.95f * flick, 2.05f * flick, 0.42f * flick});
     if (coop_.cabin().stove_heat > 0.12f) {
         float sh = coop_.cabin().stove_heat * flick;
         static_lights.push_back({HeightClipmap::CABIN_X + 1.15f, HeightClipmap::CABIN_BASE_Y + 0.95f, HeightClipmap::CABIN_Z + 0.85f,
@@ -360,6 +366,32 @@ void GameSimulation::step_and_render(float dt_sec, const PlayerInput& input, GlC
     settings_.cloud_warmth = feel_.cloud_warmth;
     settings_.cloud_shade = feel_.cloud_shade;
     settings_.cloud_speed = feel_.cloud_speed;
+    settings_.stick_uv_x = feel_.stick_uv_x;
+    settings_.stick_uv_y = feel_.stick_uv_y;
+    settings_.stick_width = feel_.stick_width;
+    settings_.stick_height = feel_.stick_height;
+    settings_.stick_ao = feel_.stick_ao;
+    settings_.stick_frost = feel_.stick_frost;
+    settings_.stick_bright = feel_.stick_bright;
+    settings_.stick_collar = feel_.stick_collar;
+    settings_.ao_vertex = feel_.ao_vertex;
+    settings_.ao_cavity = feel_.ao_cavity;
+    settings_.ao_canopy = feel_.ao_canopy;
+    settings_.ao_canopy_floor = feel_.ao_canopy_floor;
+    settings_.ao_bounce = feel_.ao_bounce;
+    settings_.ao_decal = feel_.ao_decal;
+    settings_.wind_sway = feel_.wind_sway;
+    settings_.wind_gust = feel_.wind_gust;
+    settings_.wind_flutter = feel_.wind_flutter;
+    settings_.wind_jitter = feel_.wind_jitter;
+    settings_.wind_freq = feel_.wind_freq;
+    settings_.wind_height = feel_.wind_height;
+    settings_.leaf_uv_x = feel_.leaf_uv_x;
+    settings_.leaf_uv_y = feel_.leaf_uv_y;
+    settings_.leaf_alpha = feel_.leaf_alpha;
+    settings_.leaf_snow = feel_.leaf_snow;
+    settings_.leaf_bright = feel_.leaf_bright;
+    settings_.leaf_wrap = feel_.leaf_wrap;
     settings_.biome_row = biome_row_;
 
     float vx_pre = static_cast<float>(origin_.world_x - prev_wx_) / std::max(0.004f, dt_sec);
@@ -426,6 +458,32 @@ void GameSimulation::step_and_render(float dt_sec, const PlayerInput& input, GlC
     settings_.cloud_warmth = feel_.cloud_warmth;
     settings_.cloud_shade = feel_.cloud_shade;
     settings_.cloud_speed = feel_.cloud_speed;
+    settings_.stick_uv_x = feel_.stick_uv_x;
+    settings_.stick_uv_y = feel_.stick_uv_y;
+    settings_.stick_width = feel_.stick_width;
+    settings_.stick_height = feel_.stick_height;
+    settings_.stick_ao = feel_.stick_ao;
+    settings_.stick_frost = feel_.stick_frost;
+    settings_.stick_bright = feel_.stick_bright;
+    settings_.stick_collar = feel_.stick_collar;
+    settings_.ao_vertex = feel_.ao_vertex;
+    settings_.ao_cavity = feel_.ao_cavity;
+    settings_.ao_canopy = feel_.ao_canopy;
+    settings_.ao_canopy_floor = feel_.ao_canopy_floor;
+    settings_.ao_bounce = feel_.ao_bounce;
+    settings_.ao_decal = feel_.ao_decal;
+    settings_.wind_sway = feel_.wind_sway;
+    settings_.wind_gust = feel_.wind_gust;
+    settings_.wind_flutter = feel_.wind_flutter;
+    settings_.wind_jitter = feel_.wind_jitter;
+    settings_.wind_freq = feel_.wind_freq;
+    settings_.wind_height = feel_.wind_height;
+    settings_.leaf_uv_x = feel_.leaf_uv_x;
+    settings_.leaf_uv_y = feel_.leaf_uv_y;
+    settings_.leaf_alpha = feel_.leaf_alpha;
+    settings_.leaf_snow = feel_.leaf_snow;
+    settings_.leaf_bright = feel_.leaf_bright;
+    settings_.leaf_wrap = feel_.leaf_wrap;
     settings_.biome_row = biome_row_;
 
     Vec3 flash_dir = {fx * cp, sp, fz * cp};

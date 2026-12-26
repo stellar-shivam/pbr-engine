@@ -141,11 +141,11 @@ void WorldRenderer::destroy_refl_fbo() {
 }
 
 bool WorldRenderer::init(GlContext& gl_ctx, AAssetManager* asset_mgr) {
-    prog_world_   = gl_ctx.compile_or_load_program("world_v88", shaders::kVS_World, shaders::kFS_World);
-    prog_terrain_ = gl_ctx.compile_or_load_program("terrain_v2", shaders::kVS_World, shaders::kFS_Terrain);
-    prog_cutout_  = gl_ctx.compile_or_load_program("cutout_v48", shaders::kVS_World, shaders::kFS_CutoutTwig);
+    prog_world_   = gl_ctx.compile_or_load_program("world_v99", shaders::kVS_World, shaders::kFS_World);
+    prog_terrain_ = gl_ctx.compile_or_load_program("terrain_v8", shaders::kVS_World, shaders::kFS_Terrain);
+    prog_cutout_  = gl_ctx.compile_or_load_program("cutout_v52", shaders::kVS_World, shaders::kFS_CutoutTwig);
     prog_depth_   = gl_ctx.compile_or_load_program("depth_v6", shaders::kVS_DepthHero, shaders::kFS_DepthEmpty);
-    prog_decal_   = gl_ctx.compile_or_load_program("decal_v11", shaders::kVS_ContactDecal, shaders::kFS_ContactDecal);
+    prog_decal_   = gl_ctx.compile_or_load_program("decal_v12", shaders::kVS_ContactDecal, shaders::kFS_ContactDecal);
     prog_sky_     = gl_ctx.compile_or_load_program("sky_v12", shaders::kVS_Fullscreen, shaders::kFS_SkyClouds);
     prog_weather_ = gl_ctx.compile_or_load_program("weather_v9", shaders::kVS_Weather, shaders::kFS_Weather);
     prog_shafts_  = gl_ctx.compile_or_load_program("shafts_v5", shaders::kVS_SunShafts, shaders::kFS_SunShafts);
@@ -211,6 +211,12 @@ bool WorldRenderer::init(GlContext& gl_ctx, AAssetManager* asset_mgr) {
         L.lodScale       = glGetUniformLocation(prog, "u_lodScale");
         L.coldSnap       = glGetUniformLocation(prog, "u_coldSnap");
         L.furShell       = glGetUniformLocation(prog, "u_furShell");
+        L.stickTuning0   = glGetUniformLocation(prog, "u_stickTuning0");
+        L.stickTuning1   = glGetUniformLocation(prog, "u_stickTuning1");
+        L.aoTuning0      = glGetUniformLocation(prog, "u_aoTuning0");
+        L.aoTuning1      = glGetUniformLocation(prog, "u_aoTuning1");
+        L.windTuning0    = glGetUniformLocation(prog, "u_windTuning0");
+        L.windTuning1    = glGetUniformLocation(prog, "u_windTuning1");
         glUniform1i(glGetUniformLocation(prog, "u_pbrArray"), 0);
         glUniform1i(glGetUniformLocation(prog, "u_casc3d"), 1);
         glUniform1i(glGetUniformLocation(prog, "u_noiseLut"), 2);
@@ -243,6 +249,10 @@ bool WorldRenderer::init(GlContext& gl_ctx, AAssetManager* asset_mgr) {
         uC_.cascSlot0  = glGetUniformLocation(prog_cutout_, "u_cascSlot0");
         uC_.fogRange   = glGetUniformLocation(prog_cutout_, "u_fogRange");
         uC_.lodScale   = glGetUniformLocation(prog_cutout_, "u_lodScale");
+        uC_.windTuning0 = glGetUniformLocation(prog_cutout_, "u_windTuning0");
+        uC_.windTuning1 = glGetUniformLocation(prog_cutout_, "u_windTuning1");
+        uC_.leafTuning0 = glGetUniformLocation(prog_cutout_, "u_leafTuning0");
+        uC_.leafTuning1 = glGetUniformLocation(prog_cutout_, "u_leafTuning1");
         glUniform1i(glGetUniformLocation(prog_cutout_, "u_twigCutoutTex"), 0);
         glUniform1i(glGetUniformLocation(prog_cutout_, "u_casc3d"), 1);
         glUniform1i(glGetUniformLocation(prog_cutout_, "u_pbrArray"), 2);
@@ -271,6 +281,7 @@ bool WorldRenderer::init(GlContext& gl_ctx, AAssetManager* asset_mgr) {
         uDec_.sunDir     = glGetUniformLocation(prog_decal_, "u_sunDir");
         uDec_.sunCol     = glGetUniformLocation(prog_decal_, "u_sunCol");
         uDec_.shSky      = glGetUniformLocation(prog_decal_, "u_shSky");
+        uDec_.decalStrength = glGetUniformLocation(prog_decal_, "u_decalStrength");
         glUniform1i(glGetUniformLocation(prog_decal_, "u_heightMap"), 5);
     }
     if (prog_sky_) {
@@ -719,6 +730,12 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
         glUniform4fv(L.cellLightsPos, 4, lpos);
         glUniform4fv(L.cellLightsCol, 4, lcol);
         glUniform3f(L.flashDir, flash_dir.x, flash_dir.y, flash_dir.z);
+        glUniform4f(L.stickTuning0, cfg.stick_uv_x, cfg.stick_uv_y, cfg.stick_width, cfg.stick_height);
+        glUniform4f(L.stickTuning1, cfg.stick_ao, cfg.stick_frost, cfg.stick_bright, cfg.stick_collar);
+        glUniform4f(L.aoTuning0, cfg.ao_vertex, cfg.ao_cavity, cfg.ao_canopy, cfg.ao_canopy_floor);
+        glUniform4f(L.aoTuning1, cfg.ao_bounce, cfg.ao_decal, 0.0f, 0.0f);
+        glUniform4f(L.windTuning0, cfg.wind_sway, cfg.wind_gust, cfg.wind_flutter, cfg.wind_jitter);
+        glUniform4f(L.windTuning1, cfg.wind_freq, cfg.wind_height, 0.0f, 0.0f);
     };
     upload_world_common(prog_terrain_, uT_);
     upload_world_common(prog_world_, uW_);
@@ -1133,6 +1150,10 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
         glUniform1f(uC_.cascSlot0, static_cast<float>(c3d.cur_slot(0) * 4));
         glUniform2f(uC_.fogRange, fog_start, fog_end);
         glUniform1f(uC_.lodScale, cfg.lod_scale());
+        glUniform4f(uC_.windTuning0, cfg.wind_sway, cfg.wind_gust, cfg.wind_flutter, cfg.wind_jitter);
+        glUniform4f(uC_.windTuning1, cfg.wind_freq, cfg.wind_height, 0.0f, 0.0f);
+        glUniform4f(uC_.leafTuning0, cfg.leaf_uv_x, cfg.leaf_uv_y, cfg.leaf_alpha, cfg.leaf_snow);
+        glUniform4f(uC_.leafTuning1, cfg.leaf_bright, cfg.leaf_wrap, 0.0f, 0.0f);
         glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, pak.twig_cutout());
         glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D_ARRAY, c3d.texture());
         draw_inst(meshes_.lod0_twig_card, cull.lod0_fringe_cutout.size());
@@ -1143,7 +1164,7 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
     // -------------------------------------------------------------------------
     // PASS 4: Contact Shadow Decals + Persistent Terrain-Conforming Snow Footstep Trails (0 Fragment Taps!)
     // -------------------------------------------------------------------------
-    if (!mobs.mobs().empty() || mobs.wendigo_vao() || !footprints.empty() || !cull.rocks.empty() || !cull.camps.empty()) {
+    if (!mobs.mobs().empty() || mobs.wendigo_vao() || !footprints.empty()) {
         glUseProgram(prog_decal_);
         glUniformMatrix4fv(uDec_.viewProj, 1, GL_FALSE, vp.m);
         glUniform3f(uDec_.camPos, origin.rel_pos.x, origin.rel_pos.y, origin.rel_pos.z);
@@ -1152,10 +1173,11 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
         glUniform3f(uDec_.sunDir, atmo.sun_dir.x, atmo.sun_dir.y, atmo.sun_dir.z);
         glUniform3f(uDec_.sunCol, atmo.sun_col.x, atmo.sun_col.y, atmo.sun_col.z);
         glUniform3f(uDec_.shSky, atmo.sh_sky.x, atmo.sh_sky.y, atmo.sh_sky.z);
+        glUniform1f(uDec_.decalStrength, cfg.ao_decal);
         glActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, hclip.texture());
 
-        size_t max_rocks = std::min<size_t>(cull.rocks.size(), 24u);
-        size_t total_c = mobs.mobs().size() + (mobs.wendigo_vao() ? 1u : 0u) + max_rocks + cull.camps.size() + 2u;
+        // Dynamic actors only; static rocks/campfires/cabin/watchtower use CPU-baked wmap.b AO.
+        size_t total_c = mobs.mobs().size() + (mobs.wendigo_vao() ? 1u : 0u);
         scratch_decals_.clear();
         scratch_decals_.reserve(total_c * 4u);
         auto push_decal = [&](float rx, float y, float rz, float rad) {
@@ -1171,23 +1193,6 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
         if (mobs.wendigo_vao()) {
             push_decal(mobs.wendigo_pos().x - origin.origin_x, mobs.wendigo_pos().y,
                        mobs.wendigo_pos().z - origin.origin_z, mobs.wendigo_contact_rad());
-        }
-        for (size_t i = 0; i < max_rocks; ++i) {
-            const auto& rk = cull.rocks[i];
-            if (rk.dist < 32.0f) push_decal(rk.rx, rk.y, rk.rz, rk.crown_r * 1.15f);
-        }
-        for (const auto& cp : cull.camps) {
-            if (cp.dist < 32.0f) push_decal(cp.rx, cp.y, cp.rz, 1.65f);
-        }
-        if (std::hypot(static_cast<float>(origin.world_x) - HeightClipmap::CABIN_X,
-                       static_cast<float>(origin.world_z) - HeightClipmap::CABIN_Z) < 42.0f) {
-            push_decal(HeightClipmap::CABIN_X - origin.origin_x, HeightClipmap::CABIN_BASE_Y + 0.1f,
-                       HeightClipmap::CABIN_Z - origin.origin_z, 4.6f * HeightClipmap::LANDMARK_SCALE);
-        }
-        if (std::hypot(static_cast<float>(origin.world_x) - HeightClipmap::TOWER_X,
-                       static_cast<float>(origin.world_z) - HeightClipmap::TOWER_Z) < 42.0f) {
-            push_decal(HeightClipmap::TOWER_X - origin.origin_x, HeightClipmap::TOWER_BASE_Y + 0.1f,
-                       HeightClipmap::TOWER_Z - origin.origin_z, 2.8f * HeightClipmap::LANDMARK_SCALE);
         }
         size_t actual_c = scratch_decals_.size() / 4u;
         if (actual_c > 0) {

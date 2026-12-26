@@ -38,6 +38,10 @@ uniform float u_minPixRad;                  // >= 0.65px thickness clamp anti-cr
 uniform mediump float u_simplePass;
 uniform mediump float u_lodScale;
 uniform mediump float u_furShell;
+uniform vec4 u_stickTuning0; // x=uv_x, y=uv_y, z=width, w=height
+uniform vec4 u_stickTuning1; // x=root_ao, y=frost, z=bright, w=collar_min_y
+uniform vec4 u_windTuning0;  // x=sway, y=gust, z=flutter, w=jitter
+uniform vec4 u_windTuning1;  // x=freq, y=height_base
 
 uniform highp sampler2D u_heightMap;        // Scrolling 256x256 Height & Slope Normals (0 fragment taps!)
 uniform highp usampler2D u_dataRam;         // RGBA16UI Instance Params (0 fragment taps!)
@@ -266,16 +270,17 @@ void main() {
         vec2 colOff = (bDir * (brushT * 0.42) + vec2(-bDir.y, bDir.x) * brushShake) * hN * hN;
         vec3 nRot = normalize(vec3(a_norm_rough.x * c - a_norm_rough.z * s, a_norm_rough.y, a_norm_rough.x * s + a_norm_rough.z * c));
         float antiPix = max(0.0, (dCam - 5.0) * u_minPixRad * 0.48) * fade;
-        vec3 lp = vec3((a_pos_ao.x * c - a_pos_ao.z * s) * scl + sway + colOff.x,
-                       a_pos_ao.y * scl * (2.0 + (a_inst.w - 0.50) * 1.33333),
-                       (a_pos_ao.x * s + a_pos_ao.z * c) * scl + colOff.y) + nRot * antiPix;
+        vec3 lp = vec3((a_pos_ao.x * c - a_pos_ao.z * s) * scl * u_stickTuning0.z + sway + colOff.x,
+                       a_pos_ao.y * scl * u_stickTuning0.w * (2.0 + (a_inst.w - 0.50) * 1.33333),
+                       (a_pos_ao.x * s + a_pos_ao.z * c) * scl * u_stickTuning0.z + colOff.y) + nRot * antiPix;
         worldPos = a_inst.xyz + lp;
         worldNorm = nRot;
-        vAO = clamp(mix(0.22, 0.96, hN) * a_pos_ao.w * fade, 0.16, 1.0);
+        uv *= u_stickTuning0.xy;
+        vAO = clamp(mix(u_stickTuning1.x, 0.96, hN) * a_pos_ao.w * fade, 0.08, 1.0);
         vRough = 0.84; matId = 0.0; sssWet = sssWet * 0.65;
-        vec3 stickCol = mix(vec3(0.09, 0.065, 0.05), vec3(0.32, 0.27, 0.23), hN);
-        baseCol = mix(stickCol, vec3(0.50, 0.48, 0.46), smoothstep(0.35, 0.90, nRot.y) * hN * 0.55);
-        aboveGround = max(0.35, worldPos.y - a_inst.y + 0.25);
+        vec3 stickCol = mix(vec3(0.09, 0.065, 0.05), vec3(0.32, 0.27, 0.23), hN) * u_stickTuning1.z;
+        baseCol = mix(stickCol, vec3(0.50, 0.48, 0.46) * u_stickTuning1.z, smoothstep(0.35, 0.90, nRot.y) * hN * u_stickTuning1.y);
+        aboveGround = max(u_stickTuning1.w, worldPos.y - a_inst.y + 0.25);
     } else if (u_passMode > 1.5) {
         // 4 Layered Mountain Horizon Rims (295-485m) deeply anchored so flying high never shows a gap!
         vec2 relXZ = u_camPos.xz + a_pos_ao.xz;
@@ -347,9 +352,20 @@ void main() {
             uv = vec2(clamp(uv.x, 0.0, 1.0) * 1.2, h * 0.55);
         } else if (abs(matId-2.0) < 0.5 || abs(matId-16.0) < 0.5 || abs(matId-8.0) < 0.5) {
             // Culling uses horizontal distance. Flying up must not collapse a crown.
+            float gustWave = max(0.25, 1.0 + u_windTuning0.y * (0.55 * sin(u_time * 0.42 * u_windMul + a_inst.x * 0.08 + a_inst.z * 0.06)
+                                                              + 0.45 * sin(u_time * 0.78 * u_windMul - a_inst.x * 0.05 + pSeed * 1.1)));
             float hNorm = clamp(a_pos_ao.y, 0.0, 1.0);
-            float sway = sin(a_pos_ao.y * 3.2 + pSeed + u_time * 0.9 * u_windMul) * (0.09 + touchTremor) * hNorm * hNorm + bShudder * hNorm + lean * (a_pos_ao.y * pH);
-            vec3 lp = vec3(a_pos_ao.x * pC * 11.2 + sway + bPush.x * hNorm, a_pos_ao.y * pH, a_pos_ao.z * pC * 11.2 + bPush.y * hNorm);
+            float sway = sin(a_pos_ao.y * 3.2 + pSeed + u_time * 0.9 * u_windMul) * (u_windTuning0.x * gustWave + touchTremor) * hNorm * hNorm + bShudder * hNorm + lean * (a_pos_ao.y * pH);
+            // Outer bough-tip flutter + high-freq leaf jitter (roots stay pinned to animated trunk axis).
+            float tipW = smoothstep(0.06, 0.32, length(a_pos_ao.xz)) * (u_windTuning1.y + (1.0 - u_windTuning1.y) * hNorm);
+            float wt = u_time * u_windMul * u_windTuning1.x;
+            float ph = pSeed * 1.7 + a_pos_ao.x * 11.3 + a_pos_ao.z * 8.7;
+            float flt = sin(wt * 3.1 + ph) * (u_windTuning0.z * gustWave * tipW);
+            float jit = (sin(wt * 9.7 + ph * 2.3) + 0.6 * cos(wt * 15.3 - ph * 1.9)) * (u_windTuning0.w * gustWave * tipW);
+            float dx = flt + jit;
+            vec3 lp = vec3(a_pos_ao.x * pC * 11.2 + sway + dx + bPush.x * hNorm,
+                           a_pos_ao.y * pH + (flt * 0.38 + jit * 0.65),
+                           a_pos_ao.z * pC * 11.2 + dx * 0.58 + bPush.y * hNorm);
             vec3 ln = a_norm_rough.xyz;
             if (fallAng > 0.005) {
                 float cf = cos(fallAng), sf = sin(fallAng);
@@ -486,6 +502,8 @@ uniform mediump float u_pomOn;
 uniform mediump float u_simplePass;
 uniform mediump float u_lodScale;
 uniform highp float u_time;
+uniform mediump vec4 u_aoTuning0; // x=vertex, y=cavity, z=canopy, w=canopy_floor
+uniform mediump vec4 u_aoTuning1; // x=bounce, y=decal
 
 // STRICT <= 3 TEXTURE TAPS ON ANY PIXEL PATH!
 uniform mediump sampler2DArray u_pbrArray;
@@ -756,9 +774,8 @@ void main() {
         }
     } else if (u_simplePass <= 0.5 && pixDist < 34.0) {
         mediump float layerIdx = ((matId >= 12.5 && matId < 13.5) || (matId > 5.5 && matId < 6.5) || (matId > 8.5 && matId < 9.5)) ? 0.0 : clamp(matId, 0.0, 11.0);
-        mediump float mipBias = mix(-0.32, -0.14, smoothstep(10.0, 32.0, pixDist));
         // One packed relief sample leaves two lookups for cascade and hero shadow.
-        pbr = texture(u_pbrArray, vec3(pUV, layerIdx), mipBias);
+        pbr = texture(u_pbrArray, vec3(pUV, layerIdx));
         if (u_pomOn > 0.5 && (matId < 1.5 || (matId > 2.6 && matId < 3.5) || (matId > 8.5 && matId < 9.5))) {
             mediump float relief = 1.0 - smoothstep(6.0, 12.0, pixDist);
             pbr.ba = clamp((pbr.ba - 0.5) * (1.0 + 0.35 * relief) + 0.5, 0.0, 1.0);
@@ -766,9 +783,8 @@ void main() {
         }
         highp vec4 sc = u_lightVP * vec4(v_world_tile.xyz, 1.0);
         highp vec3 sp = sc.xyz / sc.w * 0.5 + 0.5;
-        // Small receiver bias for grazing surfaces on the 96 m depth range.
-        sp.z -= 0.00008 + 0.00018 * (1.0 - abs(dot(Nm, u_sunDir)));
-        sp.xy += (ign - 0.5) * (1.25 / 768.0);
+        // Receiver bias calibrated for GL_DEPTH_COMPONENT16 over 96 m depth range.
+        sp.z -= 0.00055 + 0.00095 * (1.0 - abs(dot(Nm, u_sunDir)));
         mediump float shRaw = (sp.x > 0.01 && sp.x < 0.99 && sp.y > 0.01 && sp.y < 0.99 && sp.z < 0.99)
             ? texture(u_heroShadow, sp) : 1.0;
         mediump float edgeW = smoothstep(0.01, 0.08, min(min(sp.x, 1.0 - sp.x), min(sp.y, 1.0 - sp.y))) * (1.0 - smoothstep(26.0, 34.0, pixDist));
@@ -779,8 +795,7 @@ void main() {
         lut = vec4((pixDist < 52.0) ? mix(0.5, wave, smoothstep(15.0, 24.0, pixDist)) : 0.5);
         if (!(matId > 7.5 && matId < 8.5)) {
             mediump float layerIdx = ((matId >= 12.5 && matId < 13.5) || (matId > 5.5 && matId < 6.5) || (matId > 8.5 && matId < 9.5)) ? 0.0 : clamp(matId, 0.0, 11.0);
-            mediump float mipBias = mix(-0.32, -0.14, smoothstep(10.0, 32.0, pixDist));
-            pbr = texture(u_pbrArray, vec3(pUV, layerIdx), mipBias);
+            pbr = texture(u_pbrArray, vec3(pUV, layerIdx));
         }
     }
 
@@ -995,9 +1010,13 @@ void main() {
     mediump float rawA = float(wmap.a);
     mediump float crispSun = smoothstep(0.02, 0.98, rawA);
     // Pure uncorrupted 8-bit canopy AO from wmap.b (independent of sun shadows & firelight!)
-    mediump float canopyAO = mix(0.16, 1.0, float(wmap.b));
-    mediump float treeBaseMask = (isWaterMirror > 0.5) ? 1.0 : mix(canopyAO, 1.0, isFoliage * 0.65);
-    mediump float totalAO = (isWaterMirror > 0.5) ? 1.0 : (v_norm_ao.w * cavAO * treeBaseMask);
+    mediump float vtxAO = clamp(mix(1.0, v_norm_ao.w, u_aoTuning0.x), 0.08, 1.0);
+    mediump float cavScaled = clamp(mix(1.0, cavAO, u_aoTuning0.y), 0.08, 1.0);
+    mediump float canopyAO = clamp(mix(1.0, mix(u_aoTuning0.w, 1.0, float(wmap.b)), u_aoTuning0.z), 0.08, 1.0);
+    // Ground contact & deep canopy occlusion should fade as geometry rises into open sky.
+    mediump float heightOpen = smoothstep(0.4, 5.0, float(v_world_tile.w));
+    mediump float treeBaseMask = (isWaterMirror > 0.5) ? 1.0 : mix(canopyAO, 1.0, max(isFoliage * 0.65, heightOpen * 0.65));
+    mediump float totalAO = (isWaterMirror > 0.5) ? 1.0 : (vtxAO * cavScaled * treeBaseMask);
     mediump float stormCloud = clamp((u_weatherVec.x - 0.35) / 0.65, 0.0, 1.0);
     mediump float cloudDapple = (u_simplePass > 0.5) ? 1.0 : mix(1.0, smoothstep(0.22, 0.78, lut.r), stormCloud * 0.55);
     mediump float baseShadow = mix(crispSun, heroVis, heroMask);
@@ -1009,11 +1028,11 @@ void main() {
     mediump float directWrap = mix(mix(ndl, (ndl * 0.62 + 0.24) * foliOcc, isFoliage), furWrap, isFurMat);
     mediump float isSnowMat = (matId > 2.6 && matId < 3.5) ? 1.0 : 0.0;
     mediump float isNight = clamp(1.0 - (u_shSky.r + u_shSky.g + u_shSky.b) * 1.15, 0.0, 1.0);
-    mediump float nightCanopy = mix(1.0, 0.28 + 0.72 * crispSun, isNight * 0.75);
+    mediump float nightCanopy = mix(1.0, 0.28 + 0.72 * crispSun, isNight * 0.75 * (1.0 - heightOpen * 0.55));
     mediump vec3 skyGI = mix(u_shGround, u_shSky, clamp(N.y * 0.5 + 0.5, 0.0, 1.0)) * (totalAO * nightCanopy);
     mediump float groundBounceW = clamp(0.68 - 0.34 * N.y, 0.28, 1.0);
     mediump vec3 bounceCol = vec3(wmap.r, wmap.g, mix(wmap.r, wmap.g, 0.52) * mix(0.95, 1.30, clamp(u_shSky.b / max(0.04, u_shSky.r + u_shSky.g), 0.0, 1.0)) + u_shSky.b * 0.10 * float(wmap.b));
-    mediump vec3 bounceGI = bounceCol * (0.58 * groundBounceW * totalAO);
+    mediump vec3 bounceGI = bounceCol * (0.58 * u_aoTuning1.x * groundBounceW * totalAO);
 
     // Restored crisp grazing rims for near + distant trees/bark & soft velvety backlit winter fur scatter for wildlife
     mediump float omndv = 1.0 - ndv;
@@ -1050,6 +1069,13 @@ void main() {
             mediump float D = a2 / float(max(3.14159 * denom_hi * denom_hi, 0.0005));
             mediump float Vis = 1.0 / (4.0 * max(ndl, ndv) + 0.001);
             directSpec = u_sunCol * (D * Vis * sunVis * directWrap) * F * specBlend;
+            if (matId > 5.5 && matId < 6.5 && pixDist < 22.0) {
+                // Callisto-style dual-lobe GGX strictly for the Wendigo (broad hide sheen + tight wet glint).
+                mediump float aTight = max(a2 * 0.16, 0.0025);
+                highp float denom_t = (float(ndh) * float(ndh)) * (float(aTight) - 1.0) + 1.0;
+                mediump float Dt = aTight / float(max(3.14159 * denom_t * denom_t, 0.0005));
+                directSpec += u_sunCol * (Dt * Vis * sunVis * directWrap * 0.35) * F * specBlend;
+            }
 
             mediump vec3 R = mix(reflect(-V, N), N, a);
             mediump vec3 envSky = evalSkyForestIBL(R, a2) * (totalAO * nightCanopy);
@@ -1066,8 +1092,13 @@ void main() {
             directSpec += u_sunCol * (glint * 0.38 * ndh * ndh * sunVis * (1.0 - pixDist * 0.05));
         }
 
+        // Burley (Disney) diffuse inside 34m (0 extra taps, uses already-computed ndl/ndv/vdh/matRough).
+        mediump float f90 = 0.5 + 2.0 * matRough * vdh * vdh;
+        mediump float l1 = 1.0 - ndl, l2 = l1 * l1;
+        mediump float v1 = 1.0 - ndv, v2 = v1 * v1;
+        mediump float burley = mix(1.0, (1.0 + (f90 - 1.0) * l2 * l2 * l1) * (1.0 + (f90 - 1.0) * v2 * v2 * v1), specBlend);
         mediump vec3 kD = mix(vec3(0.305), (vec3(1.0) - F) * 0.31831, specBlend) * (1.0 - isMetal);
-        directDiff = albedo * kD * u_sunCol * (directWrap * sunVis) + frostRim;
+        directDiff = albedo * kD * u_sunCol * (directWrap * burley * sunVis) + frostRim;
         giDiff = albedo * (1.0 - isMetal) * (skyGI + snowSSS + bounceGI);
 
         // Room/Cell Local Lights (Campfire, Watchtower Lantern, Aimed Flashlight Spotlight + 1-Bounce VPL!)
@@ -1149,6 +1180,8 @@ uniform mediump vec4 u_coldSnap;
 uniform mediump float u_exposure;
 uniform mediump float u_pomOn;
 uniform mediump float u_simplePass;
+uniform mediump vec4 u_aoTuning0; // x=vertex, y=cavity, z=canopy, w=canopy_floor
+uniform mediump vec4 u_aoTuning1; // x=bounce, y=decal
 
 uniform mediump sampler2DArray u_pbrArray;
 uniform mediump sampler2DArray u_casc3d;
@@ -1191,8 +1224,7 @@ void main() {
             }
             highp vec4 sc = u_lightVP * vec4(v_world_tile.xyz, 1.0);
             highp vec3 sp = sc.xyz / sc.w * 0.5 + 0.5;
-            sp.z -= 0.00008 + 0.00018 * (1.0 - abs(dot(Nm, u_sunDir)));
-            sp.xy += (ign - 0.5) * (1.25 / 768.0);
+            sp.z -= 0.00055 + 0.00095 * (1.0 - abs(dot(Nm, u_sunDir)));
             mediump float shRaw = (sp.x > 0.01 && sp.x < 0.99 && sp.y > 0.01 && sp.y < 0.99 && sp.z < 0.99)
                 ? texture(u_heroShadow, sp) : 1.0;
             mediump float edgeW = smoothstep(0.01, 0.08, min(min(sp.x, 1.0 - sp.x), min(sp.y, 1.0 - sp.y))) * (1.0 - smoothstep(26.0, 34.0, pixDist));
@@ -1246,8 +1278,10 @@ void main() {
     mediump float ndl = max(dot(N, u_sunDir), 0.0), ndv = max(dot(N, V), 0.001), ndh = max(dot(N, H), 0.0), vdh = max(dot(V, H), 0.0);
     mediump float cavAO = clamp(0.75 + 0.25 * pbr.r, 0.72, 1.0);
     mediump float crispSun = smoothstep(0.02, 0.98, float(wmap.a));
-    mediump float canopyAO = mix(0.16, 1.0, float(wmap.b));
-    mediump float totalAO = v_norm_ao.w * cavAO * canopyAO;
+    mediump float vtxAO = clamp(mix(1.0, v_norm_ao.w, u_aoTuning0.x), 0.08, 1.0);
+    mediump float cavScaled = clamp(mix(1.0, cavAO, u_aoTuning0.y), 0.08, 1.0);
+    mediump float canopyAO = clamp(mix(1.0, mix(u_aoTuning0.w, 1.0, float(wmap.b)), u_aoTuning0.z), 0.08, 1.0);
+    mediump float totalAO = vtxAO * cavScaled * canopyAO;
     mediump float baseShadow = mix(crispSun, heroVis, heroMask);
     mediump float sunVis = baseShadow * reliefVis * clamp(2.0 * ndl + cavAO - 1.0, 0.0, 1.0);
 
@@ -1256,7 +1290,7 @@ void main() {
     mediump vec3 skyGI = mix(u_shGround, u_shSky, clamp(N.y * 0.5 + 0.5, 0.0, 1.0)) * (totalAO * nightCanopy);
     mediump float groundBounceW = clamp(0.68 - 0.34 * N.y, 0.28, 1.0);
     mediump vec3 bounceCol = vec3(wmap.r, wmap.g, mix(wmap.r, wmap.g, 0.52) * mix(0.95, 1.30, clamp(u_shSky.b / max(0.04, u_shSky.r + u_shSky.g), 0.0, 1.0)) + u_shSky.b * 0.10 * float(wmap.b));
-    mediump vec3 bounceGI = bounceCol * (0.58 * groundBounceW * totalAO);
+    mediump vec3 bounceGI = bounceCol * (0.58 * u_aoTuning1.x * groundBounceW * totalAO);
     mediump float omndl = 1.0 - ndl;
     mediump vec3 snowSSS = skyGI * vec3(0.15, 0.21, 0.27) * (omndl * omndl * specBlend);
 
@@ -1296,8 +1330,14 @@ void main() {
             mediump float glint = smoothstep(0.968, 1.0, spark) * max(0.0, 1.0 - dot(delta, delta) * 19.0);
             directSpec += u_sunCol * (glint * 0.38 * ndh * ndh * sunVis * (1.0 - pixDist * 0.05));
         }
+        // Burley (Disney) diffuse inside 34m for powdery snow/matte ground grazing falloff.
+        mediump float dRough = mix(0.55, pbr.g, 0.60) * mix(1.0, 0.38, wetAmount);
+        mediump float f90 = 0.5 + 2.0 * dRough * vdh * vdh;
+        mediump float l1 = 1.0 - ndl, l2 = l1 * l1;
+        mediump float v1 = 1.0 - ndv, v2 = v1 * v1;
+        mediump float burley = mix(1.0, (1.0 + (f90 - 1.0) * l2 * l2 * l1) * (1.0 + (f90 - 1.0) * v2 * v2 * v1), specBlend);
         mediump vec3 kD = mix(vec3(0.305), (vec3(1.0) - F) * 0.31831, specBlend);
-        directDiff = albedo * kD * u_sunCol * (ndl * sunVis);
+        directDiff = albedo * kD * u_sunCol * (ndl * burley * sunVis);
 
         for (int i = 0; i < 4; ++i) {
             if (i >= u_cellLightCount) break;
@@ -1360,6 +1400,8 @@ uniform mediump float u_cascSlot0;
 uniform mediump float u_exposure;
 uniform mediump float u_lodScale;
 uniform mediump vec2 u_fogRange;
+uniform mediump vec4 u_leafTuning0; // x=uv_x, y=uv_y, z=alpha, w=snow
+uniform mediump vec4 u_leafTuning1; // x=bright, y=wrap
 uniform mediump sampler2D      u_twigCutoutTex; // Tap 1: Frosted Pine Sprig RGB + SDF Alpha!
 uniform mediump sampler2DArray u_casc3d;        // Tap 2: CASCADED_3D Colored GI + SunVis
 uniform mediump sampler2DArray u_pbrArray;      // Unused (kept <=2 taps!)
@@ -1367,9 +1409,9 @@ uniform mediump sampler2DArray u_pbrArray;      // Unused (kept <=2 taps!)
 layout(location = 0) out mediump vec4 fragColor;
 
 void main() {
-    mediump vec4 tw = texture(u_twigCutoutTex, v_uv_mat.xy);
+    mediump vec4 tw = texture(u_twigCutoutTex, v_uv_mat.xy * u_leafTuning0.xy);
     mediump float dist = v_fog_sh.w;
-    mediump float cutoff = mix(0.48, 0.29, smoothstep(6.0, 24.0 * u_lodScale, dist));
+    mediump float cutoff = mix(u_leafTuning0.z, u_leafTuning0.z * 0.60, smoothstep(6.0, 24.0 * u_lodScale, dist));
     // Only the distant trunk has the low weight tag. Its bark is solid.
     if (abs(v_uv_mat.z - 8.0) < 0.5 && v_uv_mat.w < 0.10)
         tw = vec4(0.25, 0.0, 0.0, 1.0);
@@ -1378,14 +1420,16 @@ void main() {
     if (tw.a < cutoff || ign < lodFade) discard;
 
     highp vec2 r0 = clamp(((v_world_tile.xz - u_casc0.xy) * u_casc0.zw) * 0.5, vec2(0.002), vec2(0.498));
-    mediump vec4 wmap = textureLod(u_casc3d, vec3(r0, 1.0 + u_cascSlot0), 0.0);
+    // Sample height-appropriate 3D light slice instead of hardcoding slice 1 (1.8m) for tall crowns.
+    mediump float cSlice = clamp(floor(float(v_world_tile.w) * 0.28 + 0.5), 1.0, 3.0);
+    mediump vec4 wmap = textureLod(u_casc3d, vec3(r0, cSlice + u_cascSlot0), 0.0);
 
     mediump float ao = v_norm_ao.w * (0.38 + 0.62 * tw.r);
     mediump float sun = smoothstep(0.04, 0.96, wmap.a);
-    mediump float wrap = max(dot(v_norm_ao.xyz, u_sunDir), 0.0) * 0.58 + 0.20;
-    mediump float snow = smoothstep(0.18, 0.61, tw.g) * smoothstep(0.16, 0.68, v_norm_ao.w);
-    mediump vec3 needles = mix(vec3(0.019,0.046,0.038), vec3(0.078,0.135,0.090), tw.r);
-    mediump vec3 alb = mix(needles, vec3(0.86,0.91,0.98), snow);
+    mediump float wrap = max(dot(v_norm_ao.xyz, u_sunDir), 0.0) * u_leafTuning1.y + 0.20;
+    mediump float snow = clamp(smoothstep(0.18, 0.61, tw.g) * smoothstep(0.16, 0.68, v_norm_ao.w) * u_leafTuning0.w, 0.0, 1.0);
+    mediump vec3 needles = mix(vec3(0.019,0.046,0.038), vec3(0.078,0.135,0.090), tw.r) * u_leafTuning1.x;
+    mediump vec3 alb = mix(needles, vec3(0.86,0.91,0.98) * mix(1.0, u_leafTuning1.x, 0.35), snow);
     mediump vec3 indirect = u_shSky * 0.84 + vec3(wmap.rg,wmap.g) * 0.62;
     mediump vec3 col = alb * (indirect * ao + u_sunCol * (0.31831 * wrap * sun * v_norm_ao.w));
     mediump float haze = mix(
@@ -1540,6 +1584,7 @@ uniform highp float u_decalMode;
 uniform mediump vec3 u_sunDir;
 uniform mediump vec3 u_sunCol;
 uniform mediump vec3 u_shSky;
+uniform mediump float u_decalStrength;
 layout(location = 0) out mediump vec4 fragColor;
 void main() {
     if (u_decalMode > 0.5) {
@@ -1583,6 +1628,7 @@ void main() {
     } else {
         mediump float r2 = dot(v_local, v_local);
         mediump float sh = mix(0.32, 1.0, smoothstep(0.04, 0.70, r2));
+        sh = clamp(mix(1.0, sh, u_decalStrength), 0.05, 1.0);
         fragColor = vec4(sh, sh, sh, 1.0);
     }
 }

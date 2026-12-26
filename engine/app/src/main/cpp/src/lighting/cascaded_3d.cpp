@@ -512,19 +512,26 @@ void Cascaded3DLightMap::evaluate_block(int cascade_k, const CascadeSpec& sp, in
         int lx1 = std::min(x1 - 1, static_cast<int>(std::floor((cp.x + occ_r - sp.min_x) * inv_m)));
         int lz0 = std::max(z0, static_cast<int>(std::floor((cp.z - occ_r - sp.min_z) * inv_m)));
         int lz1 = std::min(z1 - 1, static_cast<int>(std::floor((cp.z + occ_r - sp.min_z) * inv_m)));
-        for (int lz = lz0; lz <= lz1; ++lz) {
-            float wz = sp.min_z + (static_cast<float>(lz) + 0.5f) * m_per_px;
-            int dz = lz - z0;
-            for (int lx = lx0; lx <= lx1; ++lx) {
-                float wx = sp.min_x + (static_cast<float>(lx) + 0.5f) * m_per_px;
-                size_t ci = static_cast<size_t>(dz) * bw + (lx - x0);
-                float d2_b = (wx - cp.x) * (wx - cp.x) + (wz - cp.z) * (wz - cp.z);
-                if (d2_b < occ_r * occ_r) {
-                    float fall = 1.0f - std::sqrt(d2_b) / occ_r;
-                    ao_buf[ci] *= (1.0f - 0.52f * fall * fall);
+        auto stamp_disk = [&](float ox, float oz, float rad, float strength) {
+            float r2 = rad * rad;
+            for (int lz = lz0; lz <= lz1; ++lz) {
+                float wz = sp.min_z + (static_cast<float>(lz) + 0.5f) * m_per_px;
+                int dz = lz - z0;
+                for (int lx = lx0; lx <= lx1; ++lx) {
+                    float wx = sp.min_x + (static_cast<float>(lx) + 0.5f) * m_per_px;
+                    float d2 = (wx - ox) * (wx - ox) + (wz - oz) * (wz - oz);
+                    if (d2 < r2) {
+                        float fall = 1.0f - std::sqrt(d2) / rad;
+                        size_t ci = static_cast<size_t>(dz) * bw + (lx - x0);
+                        ao_buf[ci] *= (1.0f - strength * fall * fall);
+                    }
                 }
             }
-        }
+        };
+        stamp_disk(cp.x, cp.z, 2.2f, 0.46f);               // Fire stone ring
+        stamp_disk(cp.x - 1.15f, cp.z - 0.60f, 1.05f, 0.40f); // Split-plank bench
+        stamp_disk(cp.x - 1.19f, cp.z + 0.91f, 0.72f, 0.42f); // Firewood stack
+        stamp_disk(cp.x - 0.68f, cp.z + 0.56f, 0.48f, 0.36f); // Lantern post base
     }
 
     // Ground contacts in the existing visibility channel. Bound the work to the

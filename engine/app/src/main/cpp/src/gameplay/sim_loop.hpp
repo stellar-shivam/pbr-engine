@@ -54,7 +54,7 @@ struct FeelConfig {
     float look_sens = 0.00400f;
     float rot_smooth = 16.65f;
     float fov_deg = 66.05f;
-    float shake_mul = 2.387f;
+    float shake_mul = 2.430f;
     float wind_mul = 3.000f;
     float blur_mul = 1.004f;
     float exposure_mul = 0.500f;
@@ -65,8 +65,38 @@ struct FeelConfig {
     float cloud_sun_lit = 1.220f;
     float cloud_contrast = 1.002f;
     float cloud_warmth = 1.206f;
-    float cloud_shade = 1.005f;
+    float cloud_shade = 0.648f;
     float cloud_speed = 1.0f;
+    // Stick/shrub tuning
+    float stick_uv_x = 0.100f;
+    float stick_uv_y = 5.000f;
+    float stick_width = 1.183f;
+    float stick_height = 0.789f;
+    float stick_ao = 0.050f;
+    float stick_frost = 1.352f;
+    float stick_bright = 2.200f;
+    float stick_collar = 0.400f;
+    // AO tuning
+    float ao_vertex = 1.000f;
+    float ao_cavity = 1.077f;
+    float ao_canopy = 1.000f;
+    float ao_canopy_floor = 0.349f;
+    float ao_bounce = 1.000f;
+    float ao_decal = 1.000f;
+    // Wind/flutter tuning
+    float wind_sway = 0.140f;
+    float wind_gust = 1.000f;
+    float wind_flutter = 0.350f;
+    float wind_jitter = 0.045f;
+    float wind_freq = 1.003f;
+    float wind_height = 1.000f;
+    // Leaves/cutout twig tuning
+    float leaf_uv_x = 0.989f;
+    float leaf_uv_y = 1.000f;
+    float leaf_alpha = 0.204f;
+    float leaf_snow = 0.479f;
+    float leaf_bright = 2.200f;
+    float leaf_wrap = 1.000f;
 };
 
 class GameSimulation {

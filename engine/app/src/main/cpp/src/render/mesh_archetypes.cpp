@@ -46,16 +46,16 @@ struct RawBuilder {
                 float dy = std::abs(d.y) - box.half.y;
                 float dz = std::abs(d.z) - box.half.z;
                 float gap = std::max(dx, std::max(dy, dz));
-                if (gap >= 0.36f) continue;
+                if (gap >= 0.48f) continue;
                 // Reject coplanar neighbours and solids behind the receiving face.
                 float extent = std::abs(r.n.x) * box.half.x + std::abs(r.n.y) * box.half.y
                              + std::abs(r.n.z) * box.half.z;
                 float front = d.x * r.n.x + d.y * r.n.y + d.z * r.n.z + extent;
                 float reach = clampf(front * 5.0f, 0.0f, 1.0f);
-                float fade = 1.0f - smoothstepf(gap / 0.36f);
+                float fade = 1.0f - smoothstepf(gap / 0.48f);
                 blocked += reach * fade;
             }
-            float visibility = 1.0f - 0.44f * blocked / (1.0f + blocked);
+            float visibility = 1.0f - 0.54f * blocked / (1.0f + blocked);
             verts[r.index].pos_ao[3] = float_to_half(r.ao * visibility);
         }
     }
@@ -295,7 +295,8 @@ StaticInstancedMesh build_village() {
                 if (siding) {
                     // Wall-local coordinates align the spill with both sashes.
                     Vec2 wall{s/u-0.5f,t-1.19f};
-                    return m.push(p,ao*(t==0 ? 0.52f : 1.0f),n,0.82f,wall,9,0.48f);
+                    float edge_ao = (t==0 ? 0.48f : ((t > v * 0.90f) ? 0.62f : 1.0f));
+                    return m.push(p,ao*edge_ao,n,0.82f,wall,9,0.48f);
                 }
                 return m.push(p,ao,n,0.82f,{s,t},mat,mat==14 ? 0.65f : 0.2f);
             };

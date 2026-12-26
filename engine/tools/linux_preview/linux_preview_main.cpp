@@ -43,8 +43,50 @@ static constexpr FeelSliderSpec kCloudSliders[] = {
 };
 static constexpr int kNumCloudSliders = static_cast<int>(sizeof(kCloudSliders) / sizeof(kCloudSliders[0]));
 
+static constexpr FeelSliderSpec kStickSliders[] = {
+    {"STK UV X",   0.10f,  5.00f, &taiga::FeelConfig::stick_uv_x,       2},
+    {"STK UV Y",   0.10f,  5.00f, &taiga::FeelConfig::stick_uv_y,       2},
+    {"STK WIDTH",  0.35f,  2.50f, &taiga::FeelConfig::stick_width,      2},
+    {"STK HEIGHT", 0.35f,  2.50f, &taiga::FeelConfig::stick_height,     2},
+    {"STK AO",     0.05f,  0.90f, &taiga::FeelConfig::stick_ao,         2},
+    {"STK FROST",  0.00f,  1.50f, &taiga::FeelConfig::stick_frost,      2},
+    {"STK BRIGHT", 0.35f,  2.20f, &taiga::FeelConfig::stick_bright,     2},
+    {"STK COLLAR", 0.00f,  0.40f, &taiga::FeelConfig::stick_collar,     2},
+};
+static constexpr int kNumStickSliders = static_cast<int>(sizeof(kStickSliders) / sizeof(kStickSliders[0]));
+
+static constexpr FeelSliderSpec kAoSliders[] = {
+    {"AO VERTEX",  0.00f,  1.50f, &taiga::FeelConfig::ao_vertex,        2},
+    {"AO CAVITY",  0.00f,  1.50f, &taiga::FeelConfig::ao_cavity,        2},
+    {"AO CANOPY",  0.00f,  1.50f, &taiga::FeelConfig::ao_canopy,        2},
+    {"AO FLOOR",   0.00f,  0.80f, &taiga::FeelConfig::ao_canopy_floor,  2},
+    {"AO BOUNCE",  0.00f,  1.80f, &taiga::FeelConfig::ao_bounce,        2},
+    {"AO DECAL",   0.00f,  1.50f, &taiga::FeelConfig::ao_decal,         2},
+};
+static constexpr int kNumAoSliders = static_cast<int>(sizeof(kAoSliders) / sizeof(kAoSliders[0]));
+
+static constexpr FeelSliderSpec kWindSliders[] = {
+    {"WND SWAY",   0.00f,  0.60f, &taiga::FeelConfig::wind_sway,        3},
+    {"WND GUST",   0.00f,  2.50f, &taiga::FeelConfig::wind_gust,        2},
+    {"WND FLUTTR", 0.00f,  0.35f, &taiga::FeelConfig::wind_flutter,     3},
+    {"WND JITTER", 0.00f,  0.20f, &taiga::FeelConfig::wind_jitter,      3},
+    {"WND FREQ",   0.20f,  4.00f, &taiga::FeelConfig::wind_freq,        2},
+    {"WND HEIGHT", 0.00f,  1.00f, &taiga::FeelConfig::wind_height,      2},
+};
+static constexpr int kNumWindSliders = static_cast<int>(sizeof(kWindSliders) / sizeof(kWindSliders[0]));
+
+static constexpr FeelSliderSpec kLeafSliders[] = {
+    {"LF UV X",    0.25f,  4.00f, &taiga::FeelConfig::leaf_uv_x,        2},
+    {"LF UV Y",    0.25f,  4.00f, &taiga::FeelConfig::leaf_uv_y,        2},
+    {"LF ALPHA",   0.15f,  0.85f, &taiga::FeelConfig::leaf_alpha,       2},
+    {"LF SNOW",    0.00f,  2.00f, &taiga::FeelConfig::leaf_snow,        2},
+    {"LF BRIGHT",  0.30f,  2.20f, &taiga::FeelConfig::leaf_bright,      2},
+    {"LF WRAP",    0.00f,  1.00f, &taiga::FeelConfig::leaf_wrap,        2},
+};
+static constexpr int kNumLeafSliders = static_cast<int>(sizeof(kLeafSliders) / sizeof(kLeafSliders[0]));
+
 static std::string feel_to_json(const taiga::FeelConfig& f) {
-    char buf[768]{};
+    char buf[2048]{};
     std::snprintf(buf, sizeof(buf),
         "{\n"
         "  \"walk_speed\": %.3f,\n"
@@ -63,12 +105,46 @@ static std::string feel_to_json(const taiga::FeelConfig& f) {
         "  \"cloud_contrast\": %.3f,\n"
         "  \"cloud_warmth\": %.3f,\n"
         "  \"cloud_shade\": %.3f,\n"
-        "  \"cloud_speed\": %.3f\n"
+        "  \"cloud_speed\": %.3f,\n"
+        "  \"stick_uv_x\": %.3f,\n"
+        "  \"stick_uv_y\": %.3f,\n"
+        "  \"stick_width\": %.3f,\n"
+        "  \"stick_height\": %.3f,\n"
+        "  \"stick_ao\": %.3f,\n"
+        "  \"stick_frost\": %.3f,\n"
+        "  \"stick_bright\": %.3f,\n"
+        "  \"stick_collar\": %.3f,\n"
+        "  \"ao_vertex\": %.3f,\n"
+        "  \"ao_cavity\": %.3f,\n"
+        "  \"ao_canopy\": %.3f,\n"
+        "  \"ao_canopy_floor\": %.3f,\n"
+        "  \"ao_bounce\": %.3f,\n"
+        "  \"ao_decal\": %.3f,\n"
+        "  \"wind_sway\": %.3f,\n"
+        "  \"wind_gust\": %.3f,\n"
+        "  \"wind_flutter\": %.3f,\n"
+        "  \"wind_jitter\": %.3f,\n"
+        "  \"wind_freq\": %.3f,\n"
+        "  \"wind_height\": %.3f,\n"
+        "  \"leaf_uv_x\": %.3f,\n"
+        "  \"leaf_uv_y\": %.3f,\n"
+        "  \"leaf_alpha\": %.3f,\n"
+        "  \"leaf_snow\": %.3f,\n"
+        "  \"leaf_bright\": %.3f,\n"
+        "  \"leaf_wrap\": %.3f\n"
         "}\n",
         f.walk_speed, f.fly_speed, f.look_sens, f.rot_smooth,
         f.fov_deg, f.shake_mul, f.wind_mul, f.blur_mul, f.exposure_mul,
         f.cloud_scale, f.cloud_shape, f.cloud_cover_bias, f.cloud_sun_lit,
-        f.cloud_contrast, f.cloud_warmth, f.cloud_shade, f.cloud_speed);
+        f.cloud_contrast, f.cloud_warmth, f.cloud_shade, f.cloud_speed,
+        f.stick_uv_x, f.stick_uv_y, f.stick_width, f.stick_height,
+        f.stick_ao, f.stick_frost, f.stick_bright, f.stick_collar,
+        f.ao_vertex, f.ao_cavity, f.ao_canopy, f.ao_canopy_floor,
+        f.ao_bounce, f.ao_decal,
+        f.wind_sway, f.wind_gust, f.wind_flutter, f.wind_jitter,
+        f.wind_freq, f.wind_height,
+        f.leaf_uv_x, f.leaf_uv_y, f.leaf_alpha, f.leaf_snow,
+        f.leaf_bright, f.leaf_wrap);
     return buf;
 }
 
@@ -91,7 +167,7 @@ static bool export_feel_json(const taiga::FeelConfig& f, const char* path = "fee
 static void load_feel_json(taiga::FeelConfig& f, const char* path = "feel_config.json") {
     FILE* fp = std::fopen(path, "rb");
     if (!fp) return;
-    char buf[1024]{};
+    char buf[2048]{};
     size_t n = std::fread(buf, 1, sizeof(buf) - 1, fp);
     std::fclose(fp);
     if (n == 0) return;
@@ -121,6 +197,32 @@ static void load_feel_json(taiga::FeelConfig& f, const char* path = "feel_config
     read_key("cloud_warmth", f.cloud_warmth);
     read_key("cloud_shade", f.cloud_shade);
     read_key("cloud_speed", f.cloud_speed);
+    read_key("stick_uv_x", f.stick_uv_x);
+    read_key("stick_uv_y", f.stick_uv_y);
+    read_key("stick_width", f.stick_width);
+    read_key("stick_height", f.stick_height);
+    read_key("stick_ao", f.stick_ao);
+    read_key("stick_frost", f.stick_frost);
+    read_key("stick_bright", f.stick_bright);
+    read_key("stick_collar", f.stick_collar);
+    read_key("ao_vertex", f.ao_vertex);
+    read_key("ao_cavity", f.ao_cavity);
+    read_key("ao_canopy", f.ao_canopy);
+    read_key("ao_canopy_floor", f.ao_canopy_floor);
+    read_key("ao_bounce", f.ao_bounce);
+    read_key("ao_decal", f.ao_decal);
+    read_key("wind_sway", f.wind_sway);
+    read_key("wind_gust", f.wind_gust);
+    read_key("wind_flutter", f.wind_flutter);
+    read_key("wind_jitter", f.wind_jitter);
+    read_key("wind_freq", f.wind_freq);
+    read_key("wind_height", f.wind_height);
+    read_key("leaf_uv_x", f.leaf_uv_x);
+    read_key("leaf_uv_y", f.leaf_uv_y);
+    read_key("leaf_alpha", f.leaf_alpha);
+    read_key("leaf_snow", f.leaf_snow);
+    read_key("leaf_bright", f.leaf_bright);
+    read_key("leaf_wrap", f.leaf_wrap);
     std::printf("[FEEL_JSON] Loaded %s\n", path);
 }
 
@@ -215,18 +317,26 @@ struct FeelOverlayGL {
     void render(const taiga::FeelConfig& feel, int tab, bool saved_flash) {
         if (!prog) init();
         verts.clear();
-        // Panel: x=24..348, y=106..498
-        quad(24, 106, 324, 392, 0.05f, 0.08f, 0.12f, 0.88f);
-        quad(24, 106, 324, 2,   0.35f, 0.72f, 0.96f, 0.90f);
-        // Tabs: [FEEL] (34..122), [CLOUDS] (130..238), [CLOSE] (264..340)
-        quad(34,  114, 88,  24, tab == 0 ? 0.22f : 0.10f, tab == 0 ? 0.48f : 0.14f, tab == 0 ? 0.70f : 0.20f, 0.95f);
-        text(48,  120, 2.2f, "FEEL", tab == 0 ? 1.0f : 0.65f, tab == 0 ? 1.0f : 0.72f, tab == 0 ? 1.0f : 0.80f);
-        quad(130, 114, 108, 24, tab == 1 ? 0.22f : 0.10f, tab == 1 ? 0.48f : 0.14f, tab == 1 ? 0.70f : 0.20f, 0.95f);
-        text(144, 120, 2.2f, "CLOUDS", tab == 1 ? 1.0f : 0.65f, tab == 1 ? 1.0f : 0.72f, tab == 1 ? 1.0f : 0.80f);
-        text(266, 120, 2.2f, "[CLOSE]", 0.85f, 0.45f, 0.45f);
+        // Panel: x=24..468, y=106..498
+        quad(24, 106, 444, 392, 0.05f, 0.08f, 0.12f, 0.88f);
+        quad(24, 106, 444, 2,   0.35f, 0.72f, 0.96f, 0.90f);
+        // Tabs: [FEEL] [CLOUDS] [STICKS] [AO] [WIND] [LEAVES] [X]
+        quad(32,  114, 52, 24, tab == 0 ? 0.22f : 0.10f, tab == 0 ? 0.48f : 0.14f, tab == 0 ? 0.70f : 0.20f, 0.95f);
+        text(39,  120, 2.0f, "FEEL", tab == 0 ? 1.0f : 0.65f, tab == 0 ? 1.0f : 0.72f, tab == 0 ? 1.0f : 0.80f);
+        quad(90,  114, 68, 24, tab == 1 ? 0.22f : 0.10f, tab == 1 ? 0.48f : 0.14f, tab == 1 ? 0.70f : 0.20f, 0.95f);
+        text(97,  120, 2.0f, "CLOUDS", tab == 1 ? 1.0f : 0.65f, tab == 1 ? 1.0f : 0.72f, tab == 1 ? 1.0f : 0.80f);
+        quad(164, 114, 68, 24, tab == 2 ? 0.22f : 0.10f, tab == 2 ? 0.48f : 0.14f, tab == 2 ? 0.70f : 0.20f, 0.95f);
+        text(171, 120, 2.0f, "STICKS", tab == 2 ? 1.0f : 0.65f, tab == 2 ? 1.0f : 0.72f, tab == 2 ? 1.0f : 0.80f);
+        quad(238, 114, 34, 24, tab == 3 ? 0.22f : 0.10f, tab == 3 ? 0.48f : 0.14f, tab == 3 ? 0.70f : 0.20f, 0.95f);
+        text(246, 120, 2.0f, "AO", tab == 3 ? 1.0f : 0.65f, tab == 3 ? 1.0f : 0.72f, tab == 3 ? 1.0f : 0.80f);
+        quad(278, 114, 52, 24, tab == 4 ? 0.22f : 0.10f, tab == 4 ? 0.48f : 0.14f, tab == 4 ? 0.70f : 0.20f, 0.95f);
+        text(286, 120, 2.0f, "WIND", tab == 4 ? 1.0f : 0.65f, tab == 4 ? 1.0f : 0.72f, tab == 4 ? 1.0f : 0.80f);
+        quad(336, 114, 70, 24, tab == 5 ? 0.22f : 0.10f, tab == 5 ? 0.48f : 0.14f, tab == 5 ? 0.70f : 0.20f, 0.95f);
+        text(343, 120, 2.0f, "LEAVES", tab == 5 ? 1.0f : 0.65f, tab == 5 ? 1.0f : 0.72f, tab == 5 ? 1.0f : 0.80f);
+        text(426, 120, 2.2f, "[X]", 0.85f, 0.45f, 0.45f);
 
-        const FeelSliderSpec* specs = (tab == 1) ? kCloudSliders : kFeelSliders;
-        int n_sliders = (tab == 1) ? kNumCloudSliders : kNumFeelSliders;
+        const FeelSliderSpec* specs = (tab == 1) ? kCloudSliders : ((tab == 2) ? kStickSliders : ((tab == 3) ? kAoSliders : ((tab == 4) ? kWindSliders : ((tab == 5) ? kLeafSliders : kFeelSliders))));
+        int n_sliders = (tab == 1) ? kNumCloudSliders : ((tab == 2) ? kNumStickSliders : ((tab == 3) ? kNumAoSliders : ((tab == 4) ? kNumWindSliders : ((tab == 5) ? kNumLeafSliders : kNumFeelSliders))));
         for (int i = 0; i < n_sliders; ++i) {
             const auto& sp = specs[i];
             float y = 148.0f + i * 32.0f;
@@ -259,6 +369,8 @@ struct FeelOverlayGL {
         glBufferData(GL_ARRAY_BUFFER, verts.size() * sizeof(Vert), verts.data(), GL_STREAM_DRAW);
         glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(verts.size()));
         glDisable(GL_BLEND);
+        glEnable(GL_DEPTH_TEST);
+        glDepthMask(GL_TRUE);
         glBindVertexArray(0);
     }
 };
@@ -790,8 +902,8 @@ int main(int argc, char** argv) {
     };
 
     auto apply_slider_x = [&](int idx, int mx) {
-        const FeelSliderSpec* specs = (feel_tab == 1) ? kCloudSliders : kFeelSliders;
-        int n_sliders = (feel_tab == 1) ? kNumCloudSliders : kNumFeelSliders;
+        const FeelSliderSpec* specs = (feel_tab == 1) ? kCloudSliders : ((feel_tab == 2) ? kStickSliders : ((feel_tab == 3) ? kAoSliders : ((feel_tab == 4) ? kWindSliders : ((feel_tab == 5) ? kLeafSliders : kFeelSliders))));
+        int n_sliders = (feel_tab == 1) ? kNumCloudSliders : ((feel_tab == 2) ? kNumStickSliders : ((feel_tab == 3) ? kNumAoSliders : ((feel_tab == 4) ? kNumWindSliders : ((feel_tab == 5) ? kNumLeafSliders : kNumFeelSliders))));
         if (idx < 0 || idx >= n_sliders) return;
         float t = std::clamp((static_cast<float>(mx) - 136.0f) / 142.0f, 0.0f, 1.0f);
         const auto& sp = specs[idx];
@@ -812,12 +924,16 @@ int main(int argc, char** argv) {
                 float nx = static_cast<float>(mx) / std::max(1, dw);
                 float ny = static_cast<float>(my) / std::max(1, dh);
                 bool hit_ui = false;
-                if (feel_open && mx >= 24 && mx <= 348 && my >= 106 && my <= 498) {
+                if (feel_open && mx >= 24 && mx <= 468 && my >= 106 && my <= 498) {
                     hit_ui = true;
                     if (my >= 110 && my <= 142) {
-                        if (mx >= 34 && mx <= 122) feel_tab = 0;
-                        else if (mx >= 130 && mx <= 238) feel_tab = 1;
-                        else if (mx >= 260) feel_open = false;
+                        if (mx >= 32 && mx <= 84) feel_tab = 0;
+                        else if (mx >= 90 && mx <= 158) feel_tab = 1;
+                        else if (mx >= 164 && mx <= 232) feel_tab = 2;
+                        else if (mx >= 238 && mx <= 272) feel_tab = 3;
+                        else if (mx >= 278 && mx <= 330) feel_tab = 4;
+                        else if (mx >= 336 && mx <= 406) feel_tab = 5;
+                        else if (mx >= 418) feel_open = false;
                     } else if (my >= 448 && my <= 482) {
                         if (mx >= 36 && mx <= 188) {
                             if (export_feel_json(sim.feel())) saved_flash_until = 2.0;
@@ -825,7 +941,7 @@ int main(int argc, char** argv) {
                             sim.feel() = taiga::FeelConfig{};
                         }
                     } else {
-                        int n_sliders = (feel_tab == 1) ? kNumCloudSliders : kNumFeelSliders;
+                        int n_sliders = (feel_tab == 1) ? kNumCloudSliders : ((feel_tab == 2) ? kNumStickSliders : ((feel_tab == 3) ? kNumAoSliders : ((feel_tab == 4) ? kNumWindSliders : ((feel_tab == 5) ? kNumLeafSliders : kNumFeelSliders))));
                         for (int i = 0; i < n_sliders; ++i) {
                             float sy = 148.0f + i * 32.0f;
                             if (my >= sy - 2.0f && my <= sy + 24.0f && mx >= 126 && mx <= 290) {

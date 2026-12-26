@@ -58,8 +58,34 @@ struct EngineSettings {
     float cloud_sun_lit = 1.220f;
     float cloud_contrast = 1.002f;
     float cloud_warmth = 1.206f;
-    float cloud_shade = 1.005f;
+    float cloud_shade = 0.648f;
     float cloud_speed = 1.0f;
+    float stick_uv_x = 0.100f;
+    float stick_uv_y = 5.000f;
+    float stick_width = 1.183f;
+    float stick_height = 0.789f;
+    float stick_ao = 0.050f;
+    float stick_frost = 1.352f;
+    float stick_bright = 2.200f;
+    float stick_collar = 0.400f;
+    float ao_vertex = 1.000f;
+    float ao_cavity = 1.077f;
+    float ao_canopy = 1.000f;
+    float ao_canopy_floor = 0.349f;
+    float ao_bounce = 1.000f;
+    float ao_decal = 1.000f;
+    float wind_sway = 0.140f;
+    float wind_gust = 1.000f;
+    float wind_flutter = 0.350f;
+    float wind_jitter = 0.045f;
+    float wind_freq = 1.003f;
+    float wind_height = 1.000f;
+    float leaf_uv_x = 0.989f;
+    float leaf_uv_y = 1.000f;
+    float leaf_alpha = 0.204f;
+    float leaf_snow = 0.479f;
+    float leaf_bright = 2.200f;
+    float leaf_wrap = 1.000f;
     float lod_scale() const {
         static constexpr float kLod[3] = {1.0f, 1.55f, 2.25f};
         return kLod[lod_level < 0 ? 0 : (lod_level > 2 ? 2 : lod_level)];
@@ -149,12 +175,17 @@ private:
         GLint exposure = -1, casc[4]{-1, -1, -1, -1}, cascPrev[4]{-1, -1, -1, -1}, cascSlot = -1;
         GLint reflBounds = -1, reflVP = -1, reflPrevVP = -1, reflMix = -1, reflPlaneY = -1, reflFade = -1;
         GLint cellLightCount = -1, cellLightsPos = -1, cellLightsCol = -1, flashDir = -1, passMode = -1, pomOn = -1, simplePass = -1, lodScale = -1, coldSnap = -1, furShell = -1;
+        GLint stickTuning0 = -1, stickTuning1 = -1;
+        GLint aoTuning0 = -1, aoTuning1 = -1;
+        GLint windTuning0 = -1, windTuning1 = -1;
     } uW_, uT_;
 
     struct CutoutLocs {
         GLint viewProj = -1, camPos = -1, originXZ = -1, sunDir = -1, sunCol = -1;
         GLint shSky = -1, skyTopCol = -1, horizonCol = -1, passMode = -1, time = -1;
         GLint windMul = -1, biomeRow = -1, exposure = -1, casc0 = -1, cascSlot0 = -1, lodScale = -1, fogRange = -1;
+        GLint windTuning0 = -1, windTuning1 = -1;
+        GLint leafTuning0 = -1, leafTuning1 = -1;
     } uC_;
 
     struct DepthLocs {
@@ -163,7 +194,7 @@ private:
 
     struct DecalLocs {
         GLint viewProj = -1, camPos = -1, originXZ = -1, heightClip = -1, decalMode = -1;
-        GLint sunDir = -1, sunCol = -1, shSky = -1;
+        GLint sunDir = -1, sunCol = -1, shSky = -1, decalStrength = -1;
     } uDec_;
 
     struct SkyLocs {

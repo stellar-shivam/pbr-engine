@@ -58,10 +58,10 @@ Mat4 HeroShadowPass::begin_pass(Vec3 rel_cam_pos, Vec3 sun_dir) {
 
     glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
     glViewport(0, 0, SHADOW_SZ, SHADOW_SZ);
-    glClear(GL_DEPTH_BUFFER_BIT);
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LESS);
     glDepthMask(GL_TRUE);
+    glClear(GL_DEPTH_BUFFER_BIT);
     glEnable(GL_POLYGON_OFFSET_FILL);
     glPolygonOffset(1.5f, 3.0f);
     return light_vp_;
