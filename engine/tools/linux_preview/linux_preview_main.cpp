@@ -7,6 +7,7 @@
 #include <cstring>
 #include <dlfcn.h>
 #include <string>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 
@@ -289,16 +290,6 @@ int main(int argc, char** argv) {
             snap("blue_hour", 310);
             cabin_view(false);
             snap("golden_hour", 64);
-            for (int h : {0,1,2,3}) {
-                sim.set_view_state(-6.0, 13.25, 24.8, 1.13f, 0.14f, taiga::WeatherState::ClearFrost, 0, 14.0f, false, false);
-                sim.set_hud_hidden(true);
-                snap(("plume_"+std::to_string(h)).c_str(), 26);
-            }
-            for(int h : {12,18,26}) {
-                sim.set_view_state(-10, h, 22, 0.05f, -0.69f, taiga::WeatherState::ClearFrost, 0, 29.0f, false, false);
-                sim.set_hud_hidden(true);
-                snap(("ridge_"+std::to_string(h)).c_str(), 40);
-            }
             sim.shutdown();
             gl.shutdown();
             return 0;
@@ -345,8 +336,8 @@ int main(int argc, char** argv) {
         sim.set_view_state(7.8, ground_at(7.8, 10.5) + 2.4, 10.5, yaw, pitch, taiga::WeatherState::ClearFrost, 0, 11.0f, false, true);
         snap("07_watchtower_exterior");
 
-        look_at(twr_x - 0.2, twr_y + 13.25 * taiga::HeightClipmap::LANDMARK_SCALE + 1.95, twr_z - 0.8, -8.0, 6.0, -32.0, yaw, pitch);
-        sim.set_view_state(twr_x - 0.2, twr_y + 13.25 * taiga::HeightClipmap::LANDMARK_SCALE + 1.95, twr_z - 0.8, yaw, pitch, taiga::WeatherState::ClearFrost, 0, 7.0f, false, true);
+        look_at(twr_x - 0.2, twr_y + 13.25 * taiga::HeightClipmap::TOWER_Y_SCALE + 1.95, twr_z - 0.8, -8.0, 6.0, -32.0, yaw, pitch);
+        sim.set_view_state(twr_x - 0.2, twr_y + 13.25 * taiga::HeightClipmap::TOWER_Y_SCALE + 1.95, twr_z - 0.8, yaw, pitch, taiga::WeatherState::ClearFrost, 0, 7.0f, false, true);
         snap("08_watchtower_top_deck");
 
         look_at(-10.5, 9.8, 11.0, -5.2, 7.7, 6.2, yaw, pitch);
@@ -471,6 +462,17 @@ int main(int argc, char** argv) {
         sim.set_ui_overrides(true, 2, 1, true, true, true, 0);
         snap("33_settings_drawer_open");
 
+        sim.set_ui_overrides(false, 0, 0, false, false, false);
+        auto street = [&](const char* name, double x, double y, double z, double tx, double ty, double tz, float hour) {
+            look_at(x,y,z,tx,ty,tz,yaw,pitch);
+            sim.set_view_state(x,y,z,yaw,pitch,taiga::WeatherState::ClearFrost,0,hour,false,false);
+            snap(name,64);
+        };
+        street("34_village_approach",4,ground_at(4,-41)+2.1,-41,7,9,-63,8.5f);
+        street("35_village_lane",2,ground_at(2,-75)+2.1,-75,5,17,-111,8.5f);
+        street("36_village_overlook",33,42,-32,3,5,-87,8.5f);
+        street("37_village_dusk",1,ground_at(1,-86)+2.1,-86,6,17,-112,16.7f);
+
         sim.shutdown();
         gl.shutdown();
         return 0;
@@ -516,6 +518,7 @@ int main(int argc, char** argv) {
     int last_x = 0, last_y = 0;
     auto prev = std::chrono::steady_clock::now();
     double fps_accum = 0.0;
+    double work_accum_ms = 0.0;
     int fps_frames = 0;
 
     // Track edge-triggered keys using SDL scancodes: W=26, A=4, S=22, D=7, Space=44, C=6, Tab=43, Esc=41
@@ -553,9 +556,9 @@ int main(int argc, char** argv) {
         if (kb && kb[41]) running = false; // Escape
 
         auto now = std::chrono::steady_clock::now();
-        float dt = std::chrono::duration<float>(now - prev).count();
+        float raw_dt = std::chrono::duration<float>(now - prev).count();
         prev = now;
-        dt = std::clamp(dt, 0.001f, 0.05f);
+        float dt = std::clamp(raw_dt, 0.001f, 0.05f);
 
         taiga::PlayerInput in{};
         if (kb) {
@@ -594,19 +597,28 @@ int main(int argc, char** argv) {
         sim.step_and_render(dt, in, gl, hwc);
         gl.swap_and_invalidate();
         sdl.gl_swap(sdl.window);
+        auto frame_end = std::chrono::steady_clock::now();
+        work_accum_ms += std::chrono::duration<double, std::milli>(frame_end - now).count();
 
-        fps_accum += dt;
+        fps_accum += raw_dt;
         fps_frames++;
         if (fps_accum >= 0.4 && sdl.set_window_title) {
             char title[192]{};
             std::snprintf(title, sizeof(title),
-                          "Taiga GLES3 (Linux) | %.0f FPS | %s%s | LOD:%d POM:%s | Draws=%u Tris=%u",
-                          fps_frames / fps_accum, sim.is_flying() ? "FLY" : "WALK",
+                          "Taiga GLES3 (Linux) | %.0f FPS (%.2fms) | %s%s | LOD:%d POM:%s | Draws=%u Tris=%u",
+                          fps_frames / fps_accum, work_accum_ms / fps_frames, sim.is_flying() ? "FLY" : "WALK",
                           sim.is_time_paused() ? " [PAUSED]" : "", sim.lod_level(),
                           sim.is_pom_enabled() ? "ON" : "OFF", sim.last_draws(), sim.last_tris());
             sdl.set_window_title(sdl.window, title);
             fps_accum = 0.0;
+            work_accum_ms = 0.0;
             fps_frames = 0;
+        }
+
+        auto target_end = now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+            std::chrono::duration<double>(1.0 / 60.0));
+        if (target_end > std::chrono::steady_clock::now()) {
+            std::this_thread::sleep_until(target_end);
         }
     }
 

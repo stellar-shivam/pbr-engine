@@ -63,6 +63,8 @@ public:
     StaticInstancedMesh rock_voronoi;    // Voronoi-fractured granite boulder
     StaticInstancedMesh camp_bevel;      // BevelBox timber shelter + metallic dark iron lantern (corner AO!)
     StaticInstancedMesh watchtower_mesh; // Walkable 17.8m wooden Taiga fire lookout watchtower
+    StaticInstancedMesh village_mesh;
+    GLuint shadow_village_vao = 0;
     StaticInstancedMesh cabin_mesh;      // Walkable Cozy Survival Cabin + Stove + Chimney + Drying Rack/Rug!
     StaticInstancedMesh window_board_mesh; // Late-game Window/Wall Barricade Shuttering (4 cabin slots)
     StaticInstancedMesh marker_mesh;     // Player Trail Markers (Axe Blaze / Cloth / Lantern / Pine-Resin Trap)

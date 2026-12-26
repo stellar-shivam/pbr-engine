@@ -1,4 +1,5 @@
 #include "world/height_clipmap.hpp"
+#include "world/village.hpp"
 #include "render/mesh_archetypes.hpp"
 #include <cmath>
 
@@ -19,6 +20,7 @@ void StaticBatch::destroy() {
 namespace {
 struct RawBuilder {
     float model_scale = 1.0f;
+    float vertical_scale = 1.0f;
     std::vector<QuantVertex20> verts;
     std::vector<uint16_t> indices;
     uint32_t tris = 0;
@@ -57,7 +59,7 @@ struct RawBuilder {
     uint16_t push(Vec3 p, float ao, Vec3 n, float rough, Vec2 uv_in, uint8_t mat_id, float sss_wet, uint8_t rim_flag = 0) {
         QuantVertex20 v{};
         v.pos_ao[0] = float_to_half(p.x * model_scale);
-        v.pos_ao[1] = float_to_half(p.y * model_scale);
+        v.pos_ao[1] = float_to_half(p.y * model_scale * vertical_scale);
         v.pos_ao[2] = float_to_half(p.z * model_scale);
         v.pos_ao[3] = float_to_half(rim_flag ? 1.0f : ao);
         v.norm_rough[0] = float_to_snorm8(n.x);
@@ -268,6 +270,151 @@ void add_beam(RawBuilder& m, Vec3 p0, Vec3 p1, float rw, float rh, uint8_t mat, 
         if (f == 0 || f == 3 || f == 5) { m.tri(o, o+2, o+1); m.tri(o, o+3, o+2); }
         else { m.tri(o, o+1, o+2); m.tri(o, o+2, o+3); }
     }
+}
+
+// Baked once in village-local coordinates. A single instance handles origin rebasing.
+StaticInstancedMesh build_village() {
+    RawBuilder m;
+    int id = 0;
+    for (const auto& l : village::lots) {
+        const float w=l.w, d=l.d, h=l.eave, peak=h+l.rise;
+        const float ground = HeightClipmap::terrain_height(l.x,l.z) - village::Y;
+        auto point = [&](float x, float y, float z) {
+            for (int i=0; i<l.turn; ++i) { float old=x; x=z; z=-old; }
+            return Vec3{l.x-village::X+x,ground+y,l.z-village::Z+z};
+        };
+        auto face = [&](Vec3 a, Vec3 b, Vec3 c, Vec3 e, int mat, float ao, bool tri=false, bool siding=false) {
+            Vec3 n=normalize3(cross3(b-a,c-a));
+            const float u=mat==14 ? 1.0f : std::min(7.9f,len3(b-a));
+            const float v=mat==14 ? 1.0f : std::min(7.9f,len3(e-a));
+            auto put = [&](Vec3 p, float s, float t) {
+                if (siding) {
+                    // Wall-local coordinates align the spill with both sashes.
+                    Vec2 wall{s/u-0.5f,t-1.19f};
+                    return m.push(p,ao*(t==0 ? 0.52f : 1.0f),n,0.82f,wall,9,0.48f);
+                }
+                return m.push(p,ao,n,0.82f,{s,t},mat,mat==14 ? 0.65f : 0.2f);
+            };
+            uint16_t k=put(a,0,0);
+            put(b,u,0); put(c,u,v);
+            m.tri(k,k+1,k+2);
+            if (!tri) { put(e,0,v); m.tri(k,k+2,k+3); }
+        };
+        auto beam = [&](Vec3 a, Vec3 b, float r, int mat=9) {
+            add_beam(m,a,b,r,r,mat,0.69f);
+        };
+        const float tone = 0.66f + (id%4)*0.09f;
+        for (float side : {-1.0f,1.0f}) {
+            // Panels and trim are coplanar strips offset from their supporting wall.
+            auto panel = [&](bool end, float a, float b, float lo, float hi, float lift, int mat, float ao) {
+                auto at=[&](float t,float y) { return end ? point(side*t,y,side*(d+lift))
+                                                       : point(side*(w+lift),y,-side*t); };
+                face(at(a,lo),at(b,lo),at(b,hi),at(a,hi),mat,ao,false,mat==9 && lift==0);
+            };
+            for (bool end : {true,false}) {
+                float span=end?w:d;
+                panel(end,-span,span,-1.25f,0.46f,0,1,0.64f);
+                panel(end,-span,span,0.46f,h,0,l.chapel || id%5==2 ? 1:9,tone);
+                for (float edge : {-1.0f,1.0f}) {
+                    float jamb=edge*(span-0.12f);
+                    panel(end,jamb-0.12f,jamb+0.12f,0.38f,h,0.04f,9,0.28f);
+                }
+                if (h>4) panel(end,-span,span,2.96f,3.15f,0.04f,9,0.23f);
+                panel(end,-span,span,h-0.24f,h,0.035f,9,0.34f);
+                for (float s : {-1.0f,1.0f}) {
+                    float x=s*span*0.58f, y=l.chapel ? 2.2f : 1.65f;
+                    float r=l.chapel ? 1.12f : 0.65f;
+                    panel(end,x-0.66f,x+0.66f,y-r-0.13f,y+r+0.13f,0.045f,9,0.25f);
+                    if (id%3!=1) {
+                        panel(end,x-1.04f,x-0.68f,y-r,y+r,0.06f,9,0.43f);
+                        panel(end,x+0.68f,x+1.04f,y-r,y+r,0.06f,9,0.43f);
+                    }
+                    panel(end,x-0.71f,x+0.71f,y-r-0.15f,y-r-0.07f,0.075f,3,0.76f);
+                    panel(end,x-0.53f,x+0.53f,y-r,y+r,0.065f,
+                          (l.chapel || (id + int(s) + int(side) + int(end))%3) ? 14:11,0.48f);
+                }
+            }
+            face(point(-side*w,h,side*d),point(side*w,h,side*d),point(0,peak,side*d),
+                 point(0,peak,side*d),9,tone*0.87f,true);
+            for (float s : {-1.0f,1.0f}) {
+                auto brace=[&](float x,float y){return point(side*s*x,y,side*(d+0.09f));};
+                Vec3 a=brace(w*0.85f,h), b=brace(w*0.28f,h+l.rise*0.63f), t{0,0.17f,0};
+                if (s<0) std::swap(a,b);
+                face(a,b,b+t,a+t,9,0.26f);
+            }
+            panel(true,-0.85f,0.85f,-0.18f,2.72f,0.05f,9,0.23f);
+            panel(true,-0.68f,0.68f,-0.14f,2.53f,0.071f,9,0.58f);
+            panel(true,-0.36f,0.36f,h+0.34f,h+1.13f,0.05f,id%3 ? 11:14,0.35f);
+            panel(true,-0.53f,0.53f,1.84f,2.04f,0.082f,9,0.24f);
+            float ridge=peak+0.18f, drip=h-0.55f*l.rise/w+0.18f;
+            Vec3 a=point(0,ridge,side*(d+0.55f)), b=point(side*(w+0.55f),drip,side*(d+0.55f));
+            Vec3 c=point(side*(w+0.55f),drip,-side*(d+0.55f)), e=point(0,ridge,-side*(d+0.55f));
+            face(a,b,c,e,3,0.96f);
+            Vec3 soffit{0,0.26f,0};
+            face(e-soffit,c-soffit,b-soffit,a-soffit,9,0.32f);
+            for (auto edge : {std::pair{a,b},std::pair{b,c},std::pair{c,e}}) {
+                Vec3 drop{0,0.26f,0};
+                face(edge.first-drop,edge.second-drop,edge.second,edge.first,9,0.50f);
+            }
+            if (id%2==0) beam(point(side*w,0,d),point(side*w,h,d),0.13f);
+        }
+        if (!l.chapel) {
+            float x=(id%2 ? -1:1)*w*0.51f;
+            beam(point(x,h,-1),point(x,peak+0.56f,-1),0.37f,1);
+            beam(point(x,peak+0.56f,-1),point(x,peak+0.74f,-1),0.47f,3);
+            if (id%3!=1) {
+                beam(point(-1.2f,2.94f,d+0.08f),point(1.2f,2.94f,d+0.08f),0.14f);
+                face(point(-1.28f,2.8f,d+1),point(1.28f,2.8f,d+1),
+                     point(1.28f,3.18f,d),point(-1.28f,3.18f,d),3,0.91f);
+            }
+        } else {
+            // Stone belfry, recessed louvers and a steep four-sided spire.
+            const float z=d-2.3f;
+            beam(point(0,5,z),point(0,15,z),2.0f,1);
+            beam(point(0,14.8f,z),point(0,15.25f,z),2.35f);
+            for (int i=0;i<4;++i) {
+                auto corner=[&](float x,float y,float v){
+                    for(int j=0;j<i;++j){float t=x; x=v; v=-t;}
+                    return point(x,y,z+v);
+                };
+                face(corner(-0.86f,11.8f,2.04f),corner(0.86f,11.8f,2.04f),
+                     corner(0.86f,14.2f,2.04f),corner(-0.86f,14.2f,2.04f),11,0.22f);
+                Vec3 tip=point(0,23,z);
+                face(corner(-2.5f,15.25f,2.5f),corner(2.5f,15.25f,2.5f),tip,tip,3,0.89f,true);
+            }
+            beam(point(0,22,z),point(0,24.5f,z),0.12f,11);
+            beam(point(-0.7f,23.8f,z),point(0.7f,23.8f,z),0.10f,11);
+        }
+        ++id;
+    }
+    // A roofed well beside the crossing and pools of lamplight along the ascent.
+    auto timber = [&](Vec3 a, Vec3 b, float r, int mat=9) {
+        add_beam(m,a,b,r,r,mat,0.75f);
+    };
+    auto base = [](float x,float z) {
+        return Vec3{x-village::X,HeightClipmap::terrain_height(x,z)-village::Y,z-village::Z};
+    };
+    Vec3 well=base(-4,-76);
+    for (float s : {-1.0f,1.0f}) {
+        Vec3 foot=well+Vec3{s*1.18f,0,0};
+        timber(foot-Vec3{0,0.36f,0},foot+Vec3{0,3.1f,0},0.11f);
+        timber(foot-Vec3{0,0,1.2f}+Vec3{0,0.41f,0},foot+Vec3{0,0.41f,1.2f},0.34f,1);
+        timber(well+Vec3{-1.2f,0.41f,s*1.18f},well+Vec3{1.2f,0.41f,s*1.18f},0.34f,1);
+        add_beam(m,well+Vec3{0,3.6f,0},well+Vec3{1.8f*s,2.55f,0},1.72f,0.14f,3,0.94f);
+    }
+    timber(well+Vec3{-1.45f,2,0},well+Vec3{1.45f,2,0},0.09f);
+    for (float z : village::lampZ) {
+        float side = village::lampSide(z);
+        Vec3 root=base(village::road(z)+side*2.8f,z);
+        Vec3 top=root+Vec3{0,3.38f,0}, hook=top-Vec3{side*0.76f,0,0};
+        timber(root-Vec3{0,0.36f,0},top+Vec3{0,0.28f,0},0.105f);
+        timber(top+Vec3{side*0.23f,0,0},hook,0.082f);
+        timber(hook,hook-Vec3{0,0.29f,0},0.038f,11);
+        timber(hook-Vec3{0,0.29f,0},hook-Vec3{0,0.74f,0},0.15f,14);
+        timber(hook-Vec3{0,0.24f,0},hook-Vec3{0,0.34f,0},0.22f,11);
+        timber(hook-Vec3{0,0.74f,0},hook-Vec3{0,0.81f,0},0.19f,11);
+    }
+    return upload_inst_mesh(m,1);
 }
 
 void add_round_log(RawBuilder& m, Vec3 p0, Vec3 p1, float radius, uint8_t mat, float ao_low, float ao_high) {
@@ -653,6 +800,7 @@ void MeshArchetypeStore::init_gl() {
     // 7b. Tall Walkable Wooden Fire Lookout Watchtower (Stone Piers + X-Braced Framing + 5 Flights + Panorama Deck + Hipped Roof!)
     {
         RawBuilder m;
+        m.vertical_scale = HeightClipmap::TOWER_Y_SCALE / HeightClipmap::LANDMARK_SCALE;
         m.model_scale = HeightClipmap::LANDMARK_SCALE;
         constexpr float kCorners[4][2] = {{-2.05f, -2.05f}, {2.05f, -2.05f}, {2.05f, 2.05f}, {-2.05f, 2.05f}};
         for (const auto& cp : kCorners) {
@@ -906,6 +1054,7 @@ void MeshArchetypeStore::init_gl() {
         add_bevel_box(m, {-0.12f, 0.88f, 1.85f}, {0.035f, 0.54f, 0.035f}, 0.0f, 9, 0.85f);
         add_bevel_box(m, { 1.22f, 0.88f, 1.85f}, {0.035f, 0.54f, 0.035f}, 0.0f, 9, 0.85f);
         cabin_mesh = upload_inst_mesh(m, 4);
+        village_mesh = build_village();
     }
 
     // 7b-3. Window Barricade Planks (up to 8 instanced window shutters + pine resin/spear rack markers)
@@ -1111,7 +1260,7 @@ void MeshArchetypeStore::init_gl() {
                 const uint16_t k = static_cast<uint16_t>(m.verts.size());
                 for (float edge : {-1.0f, 0.0f, 1.0f}) {
                     const bool tip = edge == 0.0f;
-                    m.push({x, tip ? height : -3.0f, z}, tip ? 0.96f : 0.32f,
+                    m.push({x, tip ? height * 1.5f : -3.0f, z}, tip ? 0.96f : 0.32f,
                            {std::cos(angle),0,std::sin(angle)}, row ? -0.67f : -0.39f,
                            {width*edge,tip ? 1.0f : 0.0f}, 12, 0.0f);
                 }
@@ -1140,6 +1289,9 @@ void MeshArchetypeStore::init_gl() {
     // 12. 24-Tri 3D Gnarled Crooked Multi-Stem Winter Bush Clump VAO (zero flat twisting ribbons!)
     {
         RawBuilder m;
+        // Broader forks on the taller stems. Preserve the original yaw seed.
+        m.model_scale = 1.22f;
+        m.vertical_scale = 1.0f / m.model_scale;
         auto add_crooked_stem = [&](Vec3 b0, Vec3 elbow, Vec3 tip, float rb, float rm, float rt) {
             uint16_t r0[3], r1[3];
             for (int s = 0; s < 3; ++s) {
@@ -1219,6 +1371,7 @@ void MeshArchetypeStore::init_gl() {
     make_shared_shadow(watchtower_mesh, shadow_tower_vao);
     make_shared_shadow(bridge_mesh, shadow_bridge_vao);
     make_shared_shadow(cabin_mesh, shadow_cabin_vao);
+    make_shared_shadow(village_mesh, shadow_village_vao);
 }
 
 void MeshArchetypeStore::destroy_gl() {
@@ -1238,6 +1391,8 @@ void MeshArchetypeStore::destroy_gl() {
     if (shadow_rock_vao) { glDeleteVertexArrays(1, &shadow_rock_vao); shadow_rock_vao = 0; }
     if (shadow_tower_vao) { glDeleteVertexArrays(1, &shadow_tower_vao); shadow_tower_vao = 0; }
     if (shadow_bridge_vao) { glDeleteVertexArrays(1, &shadow_bridge_vao); shadow_bridge_vao = 0; }
+    village_mesh.destroy();
+    if (shadow_village_vao) { glDeleteVertexArrays(1, &shadow_village_vao); shadow_village_vao = 0; }
     if (shadow_cabin_vao) { glDeleteVertexArrays(1, &shadow_cabin_vao); shadow_cabin_vao = 0; }
     if (shadow_tree_inst_vbo) { glDeleteBuffers(1, &shadow_tree_inst_vbo); shadow_tree_inst_vbo = 0; }
     if (shadow_rock_inst_vbo) { glDeleteBuffers(1, &shadow_rock_inst_vbo); shadow_rock_inst_vbo = 0; }

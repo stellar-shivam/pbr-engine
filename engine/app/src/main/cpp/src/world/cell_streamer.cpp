@@ -1,4 +1,5 @@
 #include "world/cell_streamer.hpp"
+#include "world/village.hpp"
 #include "world/height_clipmap.hpp"
 #include <algorithm>
 #include <cmath>
@@ -21,6 +22,8 @@ constexpr HeroTreeDef kHeroDefs[] = {
 };
 
 bool is_landmark_or_water(float x, float z, float tree_pad) {
+    if (z < -6 && z > -21 && std::abs(x + 3.4f * smoothstepf((-z-6.0f)/14.0f)) < 1.6f+tree_pad) return true;
+    if (village::reserved(x,z,tree_pad)) return true;
     // Keep the downhill approach to the fire clear of enlarged tree crowns.
     if (z > 6.0f && z < 15.0f && std::abs(x - 0.72f*(z-7.0f)) < 3.6f) return true;
     float rpd = HeightClipmap::river_perp_dist(x, z);
@@ -47,9 +50,18 @@ std::shared_ptr<SpatialCell> CellStreamer::build_cell_cpu(int32_t cx, int32_t cz
 
     float min_y = 1e9f, max_y = -1e9f;
     auto plant = [&](TreeInstance tree) {
-        tree.h *= HeightClipmap::LANDMARK_SCALE;
-        tree.r *= HeightClipmap::LANDMARK_SCALE;
-        tree.crown_r *= HeightClipmap::LANDMARK_SCALE;
+        // Species proportions stay fixed when the camera crosses an LOD boundary.
+        const bool sapling = tree.h < 5.0f;
+        const float variation = hash2u(tree.seed, 71);
+        const float stretch = sapling ? 1.10f + 0.20f * variation :
+            (tree.hero ? 1.70f + 0.30f * variation : 1.40f + 0.20f * variation);
+        tree.h *= HeightClipmap::LANDMARK_SCALE * stretch;
+        tree.r *= HeightClipmap::LANDMARK_SCALE * (sapling ? 1.12f : 1.35f);
+        tree.crown_r *= HeightClipmap::LANDMARK_SCALE * (sapling ? 1.08f : 1.20f);
+        if (!sapling)
+            tree.lean = (tree.lean < 0.0f ? -1.0f : 1.0f) * (0.035f + 0.050f * hash2u(tree.seed, 83));
+        if (tree.y < min_y) min_y = tree.y;
+        if (tree.y + tree.h > max_y) max_y = tree.y + tree.h;
         cell->trees.push_back(tree);
     };
     auto track_y = [&](float y) {
@@ -80,7 +92,6 @@ std::shared_ptr<SpatialCell> CellStreamer::build_cell_cpu(int32_t cx, int32_t cz
                 static_cast<int32_t>(std::floor(hd.z / CELL_SIZE)) == cz) {
                 float y = HeightClipmap::terrain_height(hd.x, hd.z);
                 plant({hd.x, y, hd.z, hd.h, hd.r, hd.lean, 1.35f + hash2u(i, 5) * 0.85f, i + 1, true});
-                track_y(y); track_y(y + hd.h * HeightClipmap::LANDMARK_SCALE);
             }
         }
         if (cx == -1 && cz == 0) {
@@ -117,7 +128,6 @@ std::shared_ptr<SpatialCell> CellStreamer::build_cell_cpu(int32_t cx, int32_t cz
             ((cx & 255) << 8) ^ (cz & 255) ^ (i * 37),
             std::abs(cx) <= 2 && std::abs(cz) <= 2
         });
-        track_y(ty); track_y(ty + h * HeightClipmap::LANDMARK_SCALE);
     }
 
     int rock_count = 1 + static_cast<int>(hash2u(cx * 5 + 11, cz - 7) * 4.0f);
@@ -144,7 +154,6 @@ std::shared_ptr<SpatialCell> CellStreamer::build_cell_cpu(int32_t cx, int32_t cz
             0.55f + hash2u(i, cx + cz) * 0.35f,
             ((cx & 255) << 8) ^ (cz & 255) ^ (i * 59 + 7), false
         });
-        track_y(sy + sh * HeightClipmap::LANDMARK_SCALE);
     }
 
     if (!in_hero && hash2u(cx * 29, cz * 37) > 0.94f) {
@@ -179,7 +188,7 @@ std::shared_ptr<SpatialCell> CellStreamer::build_cell_cpu(int32_t cx, int32_t cz
         if (is_landmark_or_water(gx, gz, 0.35f)) continue;
         float gy = HeightClipmap::terrain_height(gx, gz);
         cell->grass.push_back({gx, gy - 0.03f, gz, 0.50f + hash2u(i + cx, cz + 17) * 0.75f});
-        track_y(gy);
+        track_y(gy); track_y(gy + 3.65f * cell->grass.back().scale);
     }
 
     for (int sx_i = 0; sx_i <= 1; ++sx_i) {

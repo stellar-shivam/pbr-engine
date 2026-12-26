@@ -46,6 +46,7 @@ struct EngineSettings {
     float stat_walkie_packed = 0.0f;
     bool is_hauling = false;
     bool frozen_river = true;
+    int32_t thermal_rung = 0;
     float lod_scale() const {
         static constexpr float kLod[3] = {1.0f, 1.55f, 2.25f};
         return kLod[lod_level < 0 ? 0 : (lod_level > 2 ? 2 : lod_level)];
@@ -81,6 +82,7 @@ public:
                       const Vec4* splash_age = nullptr, float cam_roll = 0.0f, float beast_terror = 0.0f,
                       const WildlifeVatSystem* wildlife = nullptr, const CoopSurvivalSystem* coop = nullptr);
 
+    uint32_t village_tris() const { return village_tris_; }
     uint32_t last_draws() const { return last_draws_; }
     void reset_temporal() { has_prev_cam_ = false; has_refl_cache_ = false; }
 
@@ -105,7 +107,12 @@ private:
     void destroy_scene_fbo();
 
     GLuint refl_fbo_ = 0;
-    GLuint refl_tex_ = 0;
+    GLuint refl_tex_ = 0, refl_history_ = 0;
+    Vec3 refl_history_pos_{};
+    Mat4 refl_history_vp_ = Mat4::identity();
+    uint32_t refl_frame_ = 0;
+    bool refl_blend_ = false;
+    double refl_origin_x_ = 0, refl_origin_z_ = 0;
     GLuint refl_depth_rb_ = 0;
     bool ensure_refl_fbo(int32_t w = 224, int32_t h = 104);
     void destroy_refl_fbo();
@@ -126,8 +133,8 @@ private:
         GLint shGround = -1, shBounce = -1, skyTopCol = -1, horizonCol = -1, time = -1;
         GLint windMul = -1, moveSpd = -1, biomeRow = -1, boneBase = -1, boneStride = -1, beastPos = -1, splashes = -1, splashAge = -1, minPixRad = -1, windOffset = -1, weatherVec = -1;
         GLint exposure = -1, casc[4]{-1, -1, -1, -1}, cascPrev[4]{-1, -1, -1, -1}, cascSlot = -1;
-        GLint reflBounds = -1, reflVP = -1, reflPlaneY = -1, reflFade = -1;
-        GLint cellLightCount = -1, cellLightsPos = -1, cellLightsCol = -1, flashDir = -1, passMode = -1, pomOn = -1, simplePass = -1, lodScale = -1, coldSnap = -1;
+        GLint reflBounds = -1, reflVP = -1, reflPrevVP = -1, reflMix = -1, reflPlaneY = -1, reflFade = -1;
+        GLint cellLightCount = -1, cellLightsPos = -1, cellLightsCol = -1, flashDir = -1, passMode = -1, pomOn = -1, simplePass = -1, lodScale = -1, coldSnap = -1, furShell = -1;
     } uW_;
 
     struct CutoutLocs {
@@ -176,6 +183,7 @@ private:
     uint16_t data_ram_cpu_[PakAssetStore::DATA_RAM_W * PakAssetStore::DATA_RAM_H * 4]{};
     std::vector<float> scratch_inst_;
     std::vector<float> scratch_decals_;
+    uint32_t village_tris_ = 0;
     uint32_t last_draws_ = 0;
 
     uint32_t dynamic_marker_cnt_ = 0, dynamic_board_cnt_ = 0, dynamic_carcass_cnt_ = 0, dynamic_mate_cnt_ = 0;

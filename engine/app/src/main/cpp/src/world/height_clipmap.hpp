@@ -22,6 +22,7 @@ public:
     static constexpr float WATER_Y = 7.72f;
     static constexpr float RIVER_Y = 4.20f;
     static constexpr float LANDMARK_SCALE = 1.25992105f; // cube root of two
+    static constexpr float TOWER_Y_SCALE = LANDMARK_SCALE * 1.25f;
     static constexpr float TOWER_X = 12.0f;
     static constexpr float TOWER_Z = -3.0f;
     static constexpr float TOWER_BASE_Y = 6.60f;

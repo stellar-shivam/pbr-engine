@@ -1,4 +1,5 @@
 #include "render/world_renderer.hpp"
+#include "world/village.hpp"
 #include "render/shaders.hpp"
 #include <algorithm>
 #include <cmath>
@@ -101,13 +102,16 @@ void WorldRenderer::destroy_scene_fbo() {
 
 bool WorldRenderer::ensure_refl_fbo(int32_t w, int32_t h) {
     if (refl_fbo_) return true;
-    glGenTextures(1, &refl_tex_);
-    glBindTexture(GL_TEXTURE_2D, refl_tex_);
-    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, w, h);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    for (GLuint* color : {&refl_tex_, &refl_history_}) {
+        glGenTextures(1, color);
+        glBindTexture(GL_TEXTURE_2D, *color);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, w, h);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+    has_refl_cache_ = false;
     glBindTexture(GL_TEXTURE_2D, 0);
 
     glGenRenderbuffers(1, &refl_depth_rb_);
@@ -131,13 +135,15 @@ bool WorldRenderer::ensure_refl_fbo(int32_t w, int32_t h) {
 void WorldRenderer::destroy_refl_fbo() {
     if (refl_fbo_) { glDeleteFramebuffers(1, &refl_fbo_); refl_fbo_ = 0; }
     if (refl_tex_) { glDeleteTextures(1, &refl_tex_); refl_tex_ = 0; }
+    if (refl_history_) { glDeleteTextures(1, &refl_history_); refl_history_ = 0; }
+    has_refl_cache_ = false;
     if (refl_depth_rb_) { glDeleteRenderbuffers(1, &refl_depth_rb_); refl_depth_rb_ = 0; }
 }
 
 bool WorldRenderer::init(GlContext& gl_ctx, AAssetManager* /*asset_mgr*/) {
-    prog_world_   = gl_ctx.compile_or_load_program("world_v63", shaders::kVS_World, shaders::kFS_World);
-    prog_cutout_  = gl_ctx.compile_or_load_program("cutout_v32", shaders::kVS_World, shaders::kFS_CutoutTwig);
-    prog_depth_   = gl_ctx.compile_or_load_program("depth_v5", shaders::kVS_DepthHero, shaders::kFS_DepthEmpty);
+    prog_world_   = gl_ctx.compile_or_load_program("world_v82", shaders::kVS_World, shaders::kFS_World);
+    prog_cutout_  = gl_ctx.compile_or_load_program("cutout_v44", shaders::kVS_World, shaders::kFS_CutoutTwig);
+    prog_depth_   = gl_ctx.compile_or_load_program("depth_v6", shaders::kVS_DepthHero, shaders::kFS_DepthEmpty);
     prog_decal_   = gl_ctx.compile_or_load_program("decal_v10", shaders::kVS_ContactDecal, shaders::kFS_ContactDecal);
     prog_sky_     = gl_ctx.compile_or_load_program("sky_v9", shaders::kVS_Fullscreen, shaders::kFS_SkyClouds);
     prog_weather_ = gl_ctx.compile_or_load_program("weather_v9", shaders::kVS_Weather, shaders::kFS_Weather);
@@ -188,6 +194,9 @@ bool WorldRenderer::init(GlContext& gl_ctx, AAssetManager* /*asset_mgr*/) {
         uW_.cascPrev[3]    = glGetUniformLocation(prog_world_, "u_cascPrev3");
         uW_.cascSlot       = glGetUniformLocation(prog_world_, "u_cascSlot");
         uW_.reflBounds     = glGetUniformLocation(prog_world_, "u_reflBounds");
+        uW_.reflPrevVP = glGetUniformLocation(prog_world_, "u_reflPrevVP");
+        uW_.reflMix = glGetUniformLocation(prog_world_, "u_reflMix");
+        glUniform1i(glGetUniformLocation(prog_world_, "u_reflHistory"), 9);
         uW_.reflVP         = glGetUniformLocation(prog_world_, "u_reflVP");
         uW_.reflPlaneY     = glGetUniformLocation(prog_world_, "u_reflPlaneY");
         uW_.reflFade       = glGetUniformLocation(prog_world_, "u_reflFade");
@@ -200,6 +209,7 @@ bool WorldRenderer::init(GlContext& gl_ctx, AAssetManager* /*asset_mgr*/) {
         uW_.simplePass     = glGetUniformLocation(prog_world_, "u_simplePass");
         uW_.lodScale       = glGetUniformLocation(prog_world_, "u_lodScale");
         uW_.coldSnap       = glGetUniformLocation(prog_world_, "u_coldSnap");
+        uW_.furShell       = glGetUniformLocation(prog_world_, "u_furShell");
         glUniform1i(glGetUniformLocation(prog_world_, "u_pbrArray"), 0);
         glUniform1i(glGetUniformLocation(prog_world_, "u_casc3d"), 1);
         glUniform1i(glGetUniformLocation(prog_world_, "u_noiseLut"), 2);
@@ -364,7 +374,8 @@ void WorldRenderer::pack_instances_to_ram(const CullOutput& cull, const OriginSt
         uint16_t seed_lo = static_cast<uint16_t>((seed * 73) & 0xFFu);
         uint16_t fall_hi = static_cast<uint16_t>(clampf(std::round(fall_angle * (255.0f / 1.70f)), 0.0f, 255.0f));
         dst[0] = seed_lo | (fall_hi << 8u);
-        uint16_t hq = static_cast<uint16_t>(clampf(std::round(h * 8.0f), 0.0f, 255.0f));
+        // Six steps per metre fit 42.5 m in the shared world/depth height byte.
+        uint16_t hq = static_cast<uint16_t>(clampf(std::round(h * 6.0f), 0.0f, 255.0f));
         uint16_t lq = static_cast<uint16_t>(clampf(std::round(lean / 0.0012f + 128.0f), 0.0f, 255.0f));
         dst[1] = hq | (lq << 8u);
         float y_norm = std::fmod(std::fmod(yaw, 6.2831853f) + 6.2831853f, 6.2831853f);
@@ -422,6 +433,9 @@ void WorldRenderer::pack_instances_to_ram(const CullOutput& cull, const OriginSt
             write_ram(703, 1.0f, 0.0f, 1.0f, 0.0f)
         };
         MeshArchetypeStore::upload_inst_data(meshes_.cabin_mesh, cb_inst, 1u);
+        // The village shares the cabin's identity transform in data RAM.
+        float town[4] = {village::X-origin.origin_x, village::Y, village::Z-origin.origin_z, cb_inst[3]};
+        MeshArchetypeStore::upload_inst_data(meshes_.village_mesh, town, 1u);
     }
 
     auto upload_shadow_list = [&](GLuint inst_vbo, const std::vector<RenderInstItem>& items, bool use_crown) {
@@ -548,6 +562,7 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
     mat4_invert(vp, inv_vp);
 
     uint32_t draws = 0;
+    village_tris_ = 0;
     float wind_mul = (weather.state().particle_intensity > 0.5f) ? 2.6f : 1.0f;
 
     // -------------------------------------------------------------------------
@@ -599,6 +614,12 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
                    static_cast<float>(origin.world_z) - HeightClipmap::CABIN_Z) < 42.0f) {
         glBindVertexArray(meshes_.shadow_cabin_vao);
         glDrawElementsInstanced(GL_TRIANGLES, meshes_.cabin_mesh.index_count, GL_UNSIGNED_SHORT, nullptr, 1);
+        draws++;
+    }
+    if (std::abs(origin.world_x-village::X) < 62 && std::abs(origin.world_z-village::Z) < 73) {
+        glBindVertexArray(meshes_.shadow_village_vao);
+        glDrawElementsInstanced(GL_TRIANGLES, meshes_.village_mesh.index_count, GL_UNSIGNED_SHORT, nullptr, 1);
+        village_tris_ += meshes_.village_mesh.tris_per_inst;
         draws++;
     }
     glDisable(GL_CULL_FACE);
@@ -722,6 +743,7 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
         glUniform1f(uW_.pomOn, (!is_refl_pass && cfg.pom_enabled) ? 1.0f : 0.0f);
         glUniform1f(uW_.simplePass, is_refl_pass ? 1.0f : 0.0f);
         glUniform1f(uW_.lodScale, cfg.lod_scale());
+        glUniform1f(uW_.furShell, 0.0f);
 
         // Front-to-back opaque ordering + hardware backface culling on verified CCW closed geometry for Mali Early-Z!
         glEnable(GL_CULL_FACE); glCullFace(GL_BACK);
@@ -740,8 +762,12 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
             return test_aabb_frustum({x - halfWidth, bottom, z - halfWidth},
                                      {x + halfWidth, top, z + halfWidth}, fplanes);
         };
+        if (visible_landmark(village::X, village::Z, 178.0f, 43.0f, 2.0f, 35.0f)) {
+            draw_inst(meshes_.village_mesh, 1u);
+            village_tris_ += meshes_.village_mesh.tris_per_inst;
+        }
         if (visible_landmark(HeightClipmap::TOWER_X, HeightClipmap::TOWER_Z, 320.0f, 6.0f,
-                             HeightClipmap::TOWER_BASE_Y - 4.0f, HeightClipmap::TOWER_BASE_Y + 22.0f)) {
+                             HeightClipmap::TOWER_BASE_Y - 4.0f, HeightClipmap::TOWER_BASE_Y + 18.0f * HeightClipmap::TOWER_Y_SCALE)) {
             draw_inst(meshes_.watchtower_mesh, 1u);
         }
         if (visible_landmark(HeightClipmap::BRIDGE_X, HeightClipmap::bridge_center_z(), 260.0f, 18.0f,
@@ -826,6 +852,53 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
             glBindTexture(GL_TEXTURE_2D, mobs.bone_tex());
             draws++;
         }
+        // Adaptive mobile-friendly shell fur pass: CPU distance-gated + thermal-rung scaled (0 draws when far or throttled!)
+        const int num_shells = (cfg.thermal_rung >= 2) ? 0 : ((cfg.thermal_rung == 1) ? 8 : 12);
+        if (!is_refl_pass && num_shells > 0) {
+            bool mob_near = false;
+            for (const auto& mb : mobs.mobs()) {
+                if (std::hypot(mb.world_pos.x - static_cast<float>(origin.world_x),
+                               mb.world_pos.z - static_cast<float>(origin.world_z)) < 15.0f) {
+                    mob_near = true;
+                    break;
+                }
+            }
+            bool wendigo_near = mobs.wendigo_vao() && mobs.wendigo_index_count() > 0 &&
+                std::hypot(mobs.wendigo_pos().x - static_cast<float>(origin.world_x),
+                           mobs.wendigo_pos().z - static_cast<float>(origin.world_z)) < 18.0f;
+            bool wild_near = wildlife && wildlife->visible_count() > 0 && wildlife->vao() && wildlife->any_near_cam();
+            if (mob_near || wendigo_near || wild_near) {
+                for (int si = 1; si <= num_shells; ++si) {
+                    float sh = static_cast<float>(si) / static_cast<float>(num_shells);
+                    glUniform1f(uW_.furShell, sh);
+                    if (mob_near) {
+                        glUniform1f(uW_.passMode, 4.0f);
+                        glUniform1i(uW_.boneBase, 0);
+                        glUniform1i(uW_.boneStride, SkeletalMobs::BONES_PER_MOB);
+                        glBindVertexArray(mobs.mesh_vao());
+                        glDrawElementsInstanced(GL_TRIANGLES, mobs.index_count(), GL_UNSIGNED_SHORT, nullptr, static_cast<GLsizei>(mobs.mobs().size()));
+                        draws++;
+                    }
+                    if (wendigo_near) {
+                        glUniform1f(uW_.passMode, 4.0f);
+                        glUniform1i(uW_.boneBase, SkeletalMobs::WENDIGO_BONE_BASE);
+                        glUniform1i(uW_.boneStride, SkeletalMobs::WENDIGO_BONES);
+                        glBindVertexArray(mobs.wendigo_vao());
+                        glDrawElementsInstanced(GL_TRIANGLES, mobs.wendigo_index_count(), GL_UNSIGNED_SHORT, nullptr, 1);
+                        draws++;
+                    }
+                    if (wild_near) {
+                        glUniform1f(uW_.passMode, 6.0f);
+                        glActiveTexture(GL_TEXTURE8); glBindTexture(GL_TEXTURE_2D, wildlife->vat_tex());
+                        glBindVertexArray(wildlife->vao());
+                        glDrawElementsInstanced(GL_TRIANGLES, wildlife->index_count(), GL_UNSIGNED_SHORT, nullptr, static_cast<GLsizei>(wildlife->visible_count()));
+                        glBindTexture(GL_TEXTURE_2D, mobs.bone_tex());
+                        draws++;
+                    }
+                }
+                glUniform1f(uW_.furShell, 0.0f);
+            }
+        }
         glDisable(GL_CULL_FACE);
 
         if (!is_refl_pass) {
@@ -879,10 +952,13 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
                 {origin.rel_pos.x + 135.0f, HeightClipmap::RIVER_Y + 0.8f, rcz + 28.0f}, main_planes);
         }
     }
-    // Frustum-culled & 2-frame cached Planar Water Mirror FBO (224x104, world-locked via refl_cached_vp_!)
+    // Keep each color buffer paired with its own reflection camera.
+    if (!water_in_view || refl_origin_x_ != origin.origin_x || refl_origin_z_ != origin.origin_z)
+        has_refl_cache_ = false;
     if (water_in_view && ensure_refl_fbo(224, 104)) {
-        bool need_refl = !has_refl_cache_ || (frame_idx & 3u) == 0u
-            || std::abs(water_plane_y - refl_cached_y_) > 0.25f
+        const bool compatible = has_refl_cache_ && std::abs(water_plane_y - refl_cached_y_) < 0.01f;
+        const bool need_refl = !compatible || frame_idx - refl_frame_ >= 4u
+            || std::abs(origin.rel_pos.y - refl_cached_pos_.y) > 0.65f
             || std::hypot(origin.rel_pos.x - refl_cached_pos_.x, origin.rel_pos.z - refl_cached_pos_.z) > 0.65f
             || std::abs(yaw - refl_cached_yaw_) > 0.08f || std::abs(pitch - refl_cached_pitch_) > 0.08f;
         if (!need_refl) {
@@ -903,7 +979,13 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
             };
             if (mat4_oblique_near_plane(proj, p_view, obl_proj)) {
                 Mat4 refl_obl_vp = mat4_mul(obl_proj, refl_view);
+                // Never sample the attachment being written, even on a skipped water path.
+                glActiveTexture(GL_TEXTURE9);
+                glBindTexture(GL_TEXTURE_2D, pak.refl_map());
+                glActiveTexture(GL_TEXTURE0);
                 glBindFramebuffer(GL_FRAMEBUFFER, refl_fbo_);
+                std::swap(refl_tex_, refl_history_);
+                glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, refl_tex_, 0);
                 glViewport(0, 0, 224, 104);
                 glClearColor(atmo.horizon_col.x, atmo.horizon_col.y, atmo.horizon_col.z, 1.0f);
                 glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -935,6 +1017,16 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
                 const GLenum disc_r[1] = {GL_DEPTH_ATTACHMENT};
                 glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, disc_r);
                 refl_ok = true;
+                // Fast camera motion and plane switches need a fresh image, not a trail.
+                refl_blend_ = compatible && frame_idx - refl_frame_ == 4u
+                    && std::abs(yaw - refl_cached_yaw_) < 0.08f && std::abs(pitch - refl_cached_pitch_) < 0.08f
+                    && std::abs(origin.rel_pos.y - refl_cached_pos_.y) < 1.25f
+                    && std::hypot(origin.rel_pos.x - refl_cached_pos_.x, origin.rel_pos.z - refl_cached_pos_.z) < 1.25f;
+                refl_history_pos_ = refl_cached_pos_;
+                refl_history_vp_ = refl_cached_vp_;
+                refl_frame_ = frame_idx;
+                refl_origin_x_ = origin.origin_x;
+                refl_origin_z_ = origin.origin_z;
                 has_refl_cache_ = true;
                 refl_cached_vp_ = refl_std_vp;
                 refl_cached_y_ = water_plane_y;
@@ -979,9 +1071,20 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
     glDisable(GL_BLEND); glDisable(GL_CULL_FACE);
 
     glUseProgram(prog_world_);
-    glUniformMatrix4fv(uW_.reflVP, 1, GL_FALSE, refl_std_vp.m);
     glUniform1f(uW_.reflPlaneY, refl_ok ? water_plane_y : -9999.0f);
     glUniform1f(uW_.reflFade, refl_ok ? refl_fade : 0.0f);
+    const bool blendMirror = refl_ok && refl_blend_ && frame_idx - refl_frame_ < 3u;
+    glUniform1f(uW_.reflMix, blendMirror ? 0.25f * float(frame_idx - refl_frame_ + 1u) : 1.0f);
+    // Approximate reflection parallax for scenery beyond the water surface.
+    // Correct only translation. Each frame keeps its original view rotation.
+    auto uploadMirror = [&](GLint loc, Mat4 m, Vec3 pos) {
+        Vec3 delta = origin.rel_pos - pos;
+        for (int i=0; i<4; ++i)
+            m.m[12+i] -= 0.70f * (m.m[i]*delta.x - m.m[4+i]*delta.y + m.m[8+i]*delta.z);
+        glUniformMatrix4fv(loc, 1, GL_FALSE, m.m);
+    };
+    if (refl_ok) uploadMirror(uW_.reflVP, refl_std_vp, refl_cached_pos_);
+    if (blendMirror) uploadMirror(uW_.reflPrevVP, refl_history_vp_, refl_history_pos_);
     draw_opaque_world(vp, origin.rel_pos, std::max(360.0f, static_cast<float>(view_h)), false);
 
     // -------------------------------------------------------------------------
@@ -1122,6 +1225,7 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
     glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D_ARRAY, pak.pbr_array());
     glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D_ARRAY, c3d.texture());
     glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, pak.noise_lut());
+    glActiveTexture(GL_TEXTURE9); glBindTexture(GL_TEXTURE_2D, blendMirror ? refl_history_ : pak.refl_map());
     glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_2D, refl_ok ? refl_tex_ : pak.refl_map());
     glUniform1f(uW_.passMode, 1.0f);
     draw_inst(meshes_.water_disc, cull.waters.size());

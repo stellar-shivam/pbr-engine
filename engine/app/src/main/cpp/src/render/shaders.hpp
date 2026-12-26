@@ -14,6 +14,10 @@ layout(location = 4) in vec4 a_inst;        // [relX, worldY, relZ, dataRamSlot 
 
 uniform mat4 u_viewProj;
 uniform mat4 u_lightVP;
+uniform highp vec4 u_casc0, u_casc1, u_casc2, u_casc3;
+uniform highp vec4 u_cascPrev0, u_cascPrev1, u_cascPrev2, u_cascPrev3;
+uniform mediump vec4 u_cascSlot;
+uniform mediump sampler2DArray u_casc3d;
 uniform highp vec3 u_camPos;
 uniform highp vec2 u_originXZ;
 uniform highp vec2 u_terrainSnap;
@@ -33,6 +37,7 @@ uniform highp vec4 u_beastPos;              // relX, worldY, relZ, canopyShake
 uniform float u_minPixRad;                  // >= 0.65px thickness clamp anti-crawling!
 uniform mediump float u_simplePass;
 uniform mediump float u_lodScale;
+uniform mediump float u_furShell;
 
 uniform highp sampler2D u_heightMap;        // Scrolling 256x256 Height & Slope Normals (0 fragment taps!)
 uniform highp usampler2D u_dataRam;         // RGBA16UI Instance Params (0 fragment taps!)
@@ -181,6 +186,12 @@ void main() {
         // Match GameSimulation::seed_demo_footprints in the clearing. Ease back
         // toward the bridge axis at the end of the track.
         farOut = (-0.8 + sin((25.0 - globXZ.y) * 0.14) * 0.9) * smoothstep(0.0, 10.0, globXZ.y);
+        // Reuse the trail varying. Meet the rotated bridge at each bank.
+        if (globXZ.y < -6.0) {
+            float z = globXZ.y;
+            farOut = z < -36.0 ? 4.0 + 3.3*sin((-z-37.0)*0.10)
+                : -0.38 * clamp(z+28.0,-9.0,9.0) * smoothstep(6.0,20.0,-z);
+        }
         uv = globXZ * 0.42;
         matId = 3.0;
         float basinDepth = (inRiver > 0.5) ? 1.0 - smoothstep(3.85, 4.36, wy) : 1.0 - smoothstep(7.45, 7.84, wy);
@@ -256,7 +267,7 @@ void main() {
         vec3 nRot = normalize(vec3(a_norm_rough.x * c - a_norm_rough.z * s, a_norm_rough.y, a_norm_rough.x * s + a_norm_rough.z * c));
         float antiPix = max(0.0, (dCam - 5.0) * u_minPixRad * 0.48) * fade;
         vec3 lp = vec3((a_pos_ao.x * c - a_pos_ao.z * s) * scl + sway + colOff.x,
-                       a_pos_ao.y * scl,
+                       a_pos_ao.y * scl * (2.0 + (a_inst.w - 0.50) * 1.33333),
                        (a_pos_ao.x * s + a_pos_ao.z * c) * scl + colOff.y) + nRot * antiPix;
         worldPos = a_inst.xyz + lp;
         worldNorm = nRot;
@@ -292,7 +303,7 @@ void main() {
     } else {
         uint idx = uint(max(0.0, a_inst.w) + 0.25);
         highp uvec4 ram = texelFetch(u_dataRam, ivec2(int(idx & 255u), int(idx >> 8u)), 0);
-        float pH = float(ram.y & 255u) * 0.125;
+        float pH = float(ram.y & 255u) * (1.0 / 6.0);
         float pC = float((ram.z >> 8u) & 255u) * 0.05;
         float pYaw = float(ram.z & 255u) * 0.02464;
         float pSeed = float(ram.x & 255u) * 0.15;
@@ -308,13 +319,14 @@ void main() {
         vec2 bPush = (bDist > 0.15) ? (bDelta / bDist) * (0.38 * bWave) : vec2(0.0);
         float bShudder = sin(u_time * 26.0 + pSeed * 2.1) * (0.24 * bWave);
 
+        float lean = (float(ram.y >> 8u) - 128.0) * 0.0012;
+        float trunkScale = pH * (pH < 8.0 ? 0.94 : 0.82);
         if (matId > 12.5 && matId < 13.5) {
             // Hack 15.2: Analytical SDF Trunk + *1/12 snorm scale so upper taper never rounds to 0!
-            float lean = (float(ram.y >> 8u) - 128.0) * 0.0012;
             float f = clamp(a_pos_ao.y, 0.0, 1.0), h = a_pos_ao.y * pH;
             float sway = sin(f * 3.6 + pSeed + u_time * 0.7 * u_windMul) * 0.14 * f + lean * h + bShudder * f;
             vec3 ax = normalize(vec3(lean, 1.0, 0.015 * sin(pSeed)));
-            vec3 lp = vec3(a_pos_ao.x * pH * 0.65 + sway + bPush.x * f, h - 0.14, a_pos_ao.z * pH * 0.65 + bPush.y * f);
+            vec3 lp = vec3(a_pos_ao.x * trunkScale * 0.65 + sway + bPush.x * f, h - 0.14, a_pos_ao.z * trunkScale * 0.65 + bPush.y * f);
             if (fallAng > 0.005) {
                 float cf = cos(fallAng), sf = sin(fallAng);
                 lp = vec3(lp.x, lp.y * cf - lp.z * sf, lp.y * sf + lp.z * cf);
@@ -325,7 +337,7 @@ void main() {
             vec3 c2v = normalize(bw - u_camPos);
             vec3 cv = cross(c2v, aw);
             vec3 tR = dot(cv, cv) > 0.0001 ? normalize(cv) : normalize(cross(vec3(0,0,1), aw));
-            float base_r = abs(vRough) * (pH * 0.128);
+            float base_r = abs(vRough) * (trunkScale * 0.128);
             float clamp_r = max(base_r, dCam * u_minPixRad);
             worldPos = bw + tR * ((uv.x * 2.0 - 1.0) * clamp_r);
             worldNorm = tR; vRough = 0.82;
@@ -335,7 +347,7 @@ void main() {
         } else if (abs(matId-2.0) < 0.5 || abs(matId-16.0) < 0.5 || abs(matId-8.0) < 0.5) {
             // Culling uses horizontal distance. Flying up must not collapse a crown.
             float hNorm = clamp(a_pos_ao.y, 0.0, 1.0);
-            float sway = sin(a_pos_ao.y * 3.2 + pSeed + u_time * 0.9 * u_windMul) * (0.09 + touchTremor) * hNorm * hNorm + bShudder * hNorm;
+            float sway = sin(a_pos_ao.y * 3.2 + pSeed + u_time * 0.9 * u_windMul) * (0.09 + touchTremor) * hNorm * hNorm + bShudder * hNorm + lean * (a_pos_ao.y * pH);
             vec3 lp = vec3(a_pos_ao.x * pC * 11.2 + sway + bPush.x * hNorm, a_pos_ao.y * pH, a_pos_ao.z * pC * 11.2 + bPush.y * hNorm);
             vec3 ln = a_norm_rough.xyz;
             if (fallAng > 0.005) {
@@ -350,8 +362,8 @@ void main() {
             // 0-19.5m Real 3D Tapered Fluted Bark Trunk + Root Buttresses + Branches + Fall Tilt
             // Keep the trunk, limb roots and sprays on the same animated axis.
             float f = clamp(a_pos_ao.y, 0.0, 1.0), h = a_pos_ao.y * pH;
-            float sway = sin(a_pos_ao.y * 3.2 + pSeed + u_time * 0.9 * u_windMul) * (0.09 + touchTremor) * f * f + bShudder * f;
-            vec3 lp = vec3(a_pos_ao.x * pH + sway + bPush.x * f, h, a_pos_ao.z * pH + bPush.y * f);
+            float sway = sin(a_pos_ao.y * 3.2 + pSeed + u_time * 0.9 * u_windMul) * (0.09 + touchTremor) * f * f + bShudder * f + lean * h;
+            vec3 lp = vec3(a_pos_ao.x * trunkScale + sway + bPush.x * f, h, a_pos_ao.z * trunkScale + bPush.y * f);
             vec3 ln = a_norm_rough.xyz;
             if (fallAng > 0.005) {
                 float cf = cos(fallAng), sf = sin(fallAng);
@@ -381,6 +393,46 @@ void main() {
     vec3 viewDir = normalize(worldPos - u_camPos);
     v_norm_ao = vec4(worldNorm, vAO);
     v_col_rough = vec4(baseCol, vRough);
+    // Water has its own albedo and roughness. Interpolate slowly varying light
+    // here to leave two reflection samples and one noise sample in the fragment.
+    if (matId == 15.0 || u_passMode < 0.5) {
+        vec2 pos = worldPos.xz;
+        vec2 tile = vec2(0);
+        vec4 spec = u_casc0, prev = u_cascPrev0;
+        float layer = u_cascSlot.x;
+        if (u_passMode < 0.5 || any(greaterThan(abs((pos-spec.xy)*spec.zw-0.5),vec2(0.45)))) {
+            tile.x = 0.5; spec = u_casc1; prev = u_cascPrev1; layer = u_cascSlot.y;
+            if (any(greaterThan(abs((pos-spec.xy)*spec.zw-0.5),vec2(0.45)))) {
+                tile = vec2(0,0.5); spec = u_casc2; prev = u_cascPrev2; layer = u_cascSlot.z;
+                if (any(greaterThan(abs((pos-spec.xy)*spec.zw-0.5),vec2(0.45)))) {
+                    tile.x = 0.5; spec = u_casc3; prev = u_cascPrev3; layer = u_cascSlot.w;
+                }
+            }
+        }
+        vec2 curUV = tile + clamp((pos-spec.xy)*spec.zw*0.5,0.002,0.498);
+        v_col_rough = textureLod(u_casc3d,vec3(curUV,layer),0.0);
+        if (prev.w < 0.998) {
+            vec2 oldUV = tile + clamp((pos-prev.xy)*prev.z*0.5,0.002,0.498);
+            v_col_rough = mix(textureLod(u_casc3d,vec3(oldUV,4.0-layer),0.0),v_col_rough,prev.w);
+        }
+        // Snow UVs are linear world coordinates and terrain roughness is constant.
+        // Reuse these components for the coarser grid instead of adding varyings.
+        if (u_passMode < 0.5) {
+            uv = v_col_rough.rg;
+            aboveGround = v_col_rough.a;
+            v_col_rough = vec4(baseCol, v_col_rough.b);
+        }
+    }
+    if (u_furShell > 0.01 && (u_passMode > 3.5 && u_passMode < 4.5 || u_passMode > 5.5)) {
+        float fm = (matId > 9.5 && matId < 10.5)
+            ? smoothstep(-0.35, 0.15, sssWet) * (1.0 - smoothstep(0.72, 0.90, sssWet))
+            : ((matId > 5.5 && matId < 6.5) ? (1.0 - smoothstep(0.20, 0.44, clamp(sssWet * 0.5 + 0.5, 0.0, 1.0))) : 0.0);
+        float shThick = (matId > 5.5 && matId < 6.5) ? 0.055 : 0.026;
+        float droop = (matId > 5.5 && matId < 6.5) ? 0.024 : 0.010;
+        worldPos += worldNorm * (u_furShell * shThick * fm);
+        worldPos.y -= (u_furShell * u_furShell) * droop * fm;
+        v_norm_ao.w *= mix(0.68, 1.0, u_furShell);
+    }
     v_uv_mat = vec4(uv, matId, sssWet);
     v_fog_sh = vec4(evalSkyScatterColor(viewDir), farOut);
     v_world_tile = vec4(worldPos, aboveGround);
@@ -407,12 +459,15 @@ uniform mediump vec3 u_sunCol;
 uniform mediump vec3 u_shSky;
 uniform mediump vec3 u_shGround;
 uniform mediump vec3 u_shBounce;
+uniform mediump float u_furShell;
 uniform highp mat4 u_lightVP;
 uniform highp vec4 u_casc0, u_casc1, u_casc2, u_casc3;
 uniform highp vec4 u_cascPrev0, u_cascPrev1, u_cascPrev2, u_cascPrev3;
 uniform mediump vec4 u_cascSlot;
 uniform highp vec4 u_reflBounds;
-uniform highp mat4 u_reflVP;
+uniform highp mat4 u_reflVP, u_reflPrevVP;
+uniform mediump float u_reflMix;
+uniform mediump sampler2D u_reflHistory;
 uniform mediump float u_reflPlaneY;
 uniform mediump float u_reflFade;
 uniform highp vec4 u_splashes[4];           // xyz=origin-rel splash center, w=amplitude
@@ -447,10 +502,12 @@ mediump vec4 sampleCasc3D(highp vec2 xz, highp float aboveY, bool doBlend) {
     highp vec4 prevSpec = u_cascPrev0;
     mediump float curBase = u_cascSlot.x;
     mediump float sl = 0.0;
-    bool quick0 = (float(aboveY) <= 0.35 && max(abs(r0.x - 0.5), abs(r0.y - 0.5)) < 0.44);
+    bool quick0 = (float(aboveY) <= 0.35 && max(abs(r0.x - 0.5), abs(r0.y - 0.5)) < 0.22);
     if (!quick0) {
         // Smooth sub-pixel IGN dithering (zero 0.33m discrete ground grid checker squares!)
-        mediump float worldDith = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+        // Anchor cascade transitions to the ground, including the reflected view.
+        highp vec2 cell = floor((xz + u_originXZ) * 8.0);
+        mediump float worldDith = fract(52.9829189 * fract(dot(cell, vec2(0.06711056, 0.00583715))));
         mediump float dMix = 0.08 + worldDith * 0.84;
         mediump float aY = float(aboveY);
         mediump float rawSlice = (aY <= 0.4) ? 0.0
@@ -495,6 +552,25 @@ mediump vec3 evalSkyForestIBL(mediump vec3 r, mediump float a2) {
 
 void main() {
     mediump float matId = float(v_uv_mat.z);
+    if (u_furShell > 0.01) {
+        mediump float dCamS = length(u_camPos - v_world_tile.xyz);
+        mediump float fmF = (matId > 9.5 && matId < 10.5)
+            ? smoothstep(-0.35, 0.15, float(v_uv_mat.w)) * (1.0 - smoothstep(0.72, 0.90, float(v_uv_mat.w)))
+            : ((matId > 5.5 && matId < 6.5 && float(v_uv_mat.w) < -0.15) ? 1.0 : 0.0);
+        if (fmF < 0.04 || dCamS > 14.0) discard;
+        // Anti-moiré jittered hair-cone shell texturing
+        mediump float density = (matId > 5.5 && matId < 6.5) ? 42.0 : 34.0;
+        mediump vec2 fuv = v_uv_mat.xy * density;
+        mediump vec2 fid = floor(fuv);
+        mediump vec2 localUV = fract(fuv) * 2.0 - 1.0;
+        mediump float randH = fract(sin(dot(fid, vec2(127.1, 311.7))) * 43758.5453);
+        mediump float randJ = fract(sin(dot(fid, vec2(269.5, 183.3))) * 43758.5453);
+        localUV += vec2(randH - 0.5, randJ - 0.5) * 0.45;
+        mediump float distFade = 1.0 - smoothstep(8.0, 14.0, dCamS);
+        mediump float hairH = mix(0.18, 1.0, randH) * distFade * fmF;
+        mediump float coneRad = 1.20 * (1.0 - u_furShell * 0.85);
+        if (u_furShell > hairH || length(localUV) > coneRad) discard;
+    }
     if (matId >= 11.5 && matId < 12.5) {
         // 4 crisp undulating mountain ridge rims clearly visible inside & above golden/blue horizon fog (early exit!)
         mediump vec3 Vh = normalize(u_camPos - v_world_tile.xyz);
@@ -538,7 +614,7 @@ void main() {
                                       1.0 - smoothstep(0.011, 0.026, min(paneUV.x, paneUV.y)));
             mediump vec2 offset = v_uv_mat.xy - vec2(0.40, 0.34);
             mediump float glass = max(0.0, 1.0 - dot(offset, offset) * 2.1);
-            glassRGB = mix(vec3(0.28, 0.096, 0.025), vec3(1.16, 0.52, 0.15), glass * glass);
+            glassRGB = mix(vec3(0.28, 0.096, 0.025), vec3(1.10, 0.49, 0.195), glass * glass);
             glassRGB = mix(glassRGB, vec3(0.012, 0.006, 0.003), frame) * 1.62;
         } else if (weight > 0.32 && weight < 0.40) {
             mediump vec2 uv = abs(v_uv_mat.xy);
@@ -563,7 +639,21 @@ void main() {
     // One cascade selection for all opaque and water paths. Keep a lookup free
     // for the hero shadow on close surfaces, or the planar map on water.
     bool blendCascades = isWaterMirror < 0.5 && (u_simplePass > 0.5 || pixDist >= 34.0);
-    mediump vec4 wmap = sampleCasc3D(v_world_tile.xz, v_world_tile.w, blendCascades);
+    mediump vec4 wmap;
+    if (isWaterMirror > 0.5) {
+        wmap = v_col_rough;
+    } else if (u_passMode < 0.5) {
+        // Continuous overlap instead of choosing a different grid per pixel.
+        highp vec2 r = (v_world_tile.xz-u_casc0.xy)*u_casc0.zw;
+        mediump float edge = max(abs(r.x-0.5), abs(r.y-0.5));
+        wmap = vec4(v_uv_mat.xy,v_col_rough.a,v_world_tile.w);
+        if (edge < 0.28) {
+            mediump vec4 fine = textureLod(u_casc3d,vec3(r*0.5,u_cascSlot.x),0.0);
+            wmap = mix(fine,wmap,smoothstep(0.08,0.28,edge));
+        }
+    } else {
+        wmap = sampleCasc3D(v_world_tile.xz, v_world_tile.w, blendCascades);
+    }
     mediump vec4 lut = vec4(0.5, 0.5, ign, 0.5);
     mediump float heroVis = 1.0;
     mediump float heroMask = 0.0;
@@ -574,15 +664,22 @@ void main() {
     highp vec2 pUV = (matId > 7.5 && matId < 8.5)
         ? vec2(v_uv_mat.x, clamp(v_uv_mat.y, 0.02, 0.98))
         : ((matId >= 1.8 && matId < 2.5) ? v_uv_mat.xy * 1.85 : v_uv_mat.xy);
+    // Rotate the snow tile off the terrain grid. Stretch timber along its grain.
+    if (u_passMode < 0.5) pUV = mat2(0.62, 0.24, -0.24, 0.62) * (v_world_tile.xz + u_originXZ);
+    else if (matId > 8.5 && matId < 9.5)
+        pUV *= (weight > 0.24 && weight < 0.33) ? vec2(0.21, 2.45) : vec2(1.45, 0.28);
 
     mediump float waterRimIce = 0.0;
     mediump float waveGlint = 0.0;
     mediump float waveH = 0.5;
+    mediump float caustic = 0.0;
     if (isWaterMirror > 0.5) {
-        // Tap 2: Dual-band flowing river ripple normals from 1 RGBA noise fetch (keeps total water taps <= 3!)
+        // Tap 1: flowing river ripple normals.
         highp vec2 flowUV1 = v_world_tile.xz * 0.21 + vec2(-u_time * 0.14, u_time * 0.045);
         mediump vec4 wn = texture(u_noiseLut, flowUV1);
         waveH = wn.r * 0.46 + wn.g * 0.24 + wn.b * 0.18 + wn.a * 0.12;
+        // A narrow moving ridge in the existing ripple field, attenuated by depth.
+        caustic = max(0.0, 1.0 - 9.0 * abs(wn.r - wn.g));
         mediump float splashFoam = 0.0;
         for (int si = 0; si < 4; ++si) {
             highp vec4 spw = u_splashes[si];
@@ -616,14 +713,22 @@ void main() {
         mediump float gl2 = ndg * ndg; mediump float gl8 = gl2 * gl2; gl8 = gl8 * gl8;
         waveGlint = (gl8 * gl8 * gl8 * gl8) * wmap.a;
 
-        // Tap 3: Sharp quarter-res planar mirror reflection (projected accurately + inverse ACES!)
+        // Reproject both mirror frames at the same surface point before decoding.
         if (u_reflPlaneY > -500.0) {
             highp vec4 rp = u_reflVP * vec4(v_world_tile.xyz, 1.0);
             if (rp.w > 0.02) {
                 highp vec2 baseUV = (rp.xy / rp.w) * 0.5 + 0.5;
                 mediump float distScale = mix(0.019, 0.006, smoothstep(8.0, 58.0, pixDist));
                 highp vec2 suv = clamp(baseUV + vec2(Nm.x, Nm.z * 1.25) * distScale, vec2(0.004), vec2(0.996));
-                mediump vec3 rSrgb = texture(u_reflMap, suv).rgb;
+                mediump vec3 rSrgb = textureLod(u_reflMap, suv, 0.0).rgb;
+                if (u_reflMix < 1.0) {
+                    highp vec4 old = u_reflPrevVP * vec4(v_world_tile.xyz, 1.0);
+                    highp vec2 oldUV = old.xy / max(old.w,0.02) * 0.5 + 0.5 + (suv-baseUV);
+                    highp vec2 margin = min(oldUV, 1.0-oldUV);
+                    mediump float valid = smoothstep(0.0,0.045,min(margin.x,margin.y)) * step(0.02,old.w);
+                    mediump vec3 history = textureLod(u_reflHistory,oldUV,0.0).rgb;
+                    rSrgb = mix(rSrgb,history,(1.0-u_reflMix)*valid);
+                }
                 rSrgb *= rSrgb; // Decode fast gamma-2.0 back to linear ACES before closed-form inverse!
                 // Closed-form inverse ACES recovers pre-tonemap linear HDR brightness without double-crush!
                 mediump vec3 acA = max(vec3(0.08), vec3(2.51) - 2.43 * rSrgb);
@@ -655,6 +760,8 @@ void main() {
         }
         highp vec4 sc = u_lightVP * vec4(v_world_tile.xyz, 1.0);
         highp vec3 sp = sc.xyz / sc.w * 0.5 + 0.5;
+        // Small receiver bias for grazing surfaces on the 96 m depth range.
+        sp.z -= 0.00008 + 0.00018 * (1.0 - abs(dot(Nm, u_sunDir)));
         mediump float shRaw = (sp.x > 0.01 && sp.x < 0.99 && sp.y > 0.01 && sp.y < 0.99 && sp.z < 0.99)
             ? texture(u_heroShadow, sp) : 1.0;
         mediump float edgeW = smoothstep(0.01, 0.08, min(min(sp.x, 1.0 - sp.x), min(sp.y, 1.0 - sp.y))) * (1.0 - smoothstep(26.0, 34.0, pixDist));
@@ -681,7 +788,7 @@ void main() {
     } else {
         mediump vec3 Ts = normalize(abs(Nm.y) > 0.7 ? cross(Nm, vec3(0,0,1)) : cross(vec3(0,1,0), Nm));
         mediump vec3 Bs = cross(Nm, Ts);
-        mediump float nStr = (isWaterMirror > 0.5) ? 0.03 : ((matId > 1.5 && matId < 2.5) ? 1.05 : ((matId > 2.6 && matId < 3.5) ? 0.72 : 0.90));
+        mediump float nStr = (isWaterMirror > 0.5) ? 0.03 : ((matId > 1.5 && matId < 2.5) ? 1.05 : ((matId > 2.6 && matId < 3.5) ? 0.37 : ((matId > 8.5 && matId < 9.5) ? 0.28 : 0.90)));
         mediump vec2 nxy = (pbr.ba * 2.0 - 1.0) * nStr;
         N = normalize(Nm + Ts * nxy.x + Bs * nxy.y);
     }
@@ -718,20 +825,32 @@ void main() {
         pbr.rg = mix(pbr.rg, vec2(0.85, 0.86), cover);
     } else if (matId > 2.6 && matId < 3.5) {
         highp vec2 gXZ = v_world_tile.xz + u_originXZ;
-        albedo = v_col_rough.rgb * mix(vec3(0.54, 0.65, 0.80), vec3(1.18, 1.12, 1.05), pbr.r);
+        albedo = v_col_rough.rgb * mix(vec3(0.77, 0.84, 0.94), vec3(1.10, 1.09, 1.06), pbr.r);
         mediump float scree = clamp((0.80 - Nm.y) * 4.5, 0.0, 0.76) * (0.45 + 0.55 * pbr.r);
         albedo = mix(albedo, vec3(0.24, 0.22, 0.28), scree * (1.0 - wetSign * 0.5));
         // Continuous sculpted snow trail & dual compressed boot-rut relief from bridge through clearing!
         mediump float dPath = float(gXZ.x - v_fog_sh.w);
-        if (u_passMode < 0.5 && abs(dPath) < 1.5 && pixDist < 48.0 && wetSign < 0.5) {
-            mediump float fade = smoothstep(0.80, 0.94, Nm.y) * (1.0 - smoothstep(26.0, 48.0, pixDist));
-            mediump float x = abs(dPath) + (pbr.r - 0.5) * 0.085;
-            mediump float rut = x - 0.16;
+        bool crossLane = false;
+        if (gXZ.y < -36.0 && abs(gXZ.x-4.0) < 34.0) {
+            mediump float lane = float(gXZ.y + (gXZ.y < -89.0 ? 103.0 : 75.0));
+            crossLane = abs(lane) < abs(dPath);
+            if (crossLane) dPath = lane;
+        }
+        if (u_passMode < 0.5 && abs(dPath) < 2.35 && pixDist < 74.0 && wetSign < 0.5 && gXZ.y > -113.0) {
+            mediump float fade = smoothstep(0.80, 0.94, Nm.y) * (1.0 - smoothstep(34.0, 74.0, pixDist));
+            mediump float x = abs(dPath) + (pbr.r - 0.5) * 0.54;
+            if (gXZ.y < -5.0) {
+                mediump float worn = (1.0 - smoothstep(0.86,1.83,x)) * fade;
+                albedo *= mix(vec3(1.0),vec3(0.63,0.55,0.49) + pbr.r*0.24,worn);
+                x *= 0.72;
+            }
+            mediump float rut = x - (gXZ.y < -5.0 ? 0.53 : 0.16);
             mediump float packedSnow = max(0.0, 1.0 - 10.0 * rut * rut);
             mediump float bank = max(0.0, 1.0 - 4.0 * (x - 0.88) * (x - 0.88));
             mediump float slope = (x - 0.88) * bank * 1.25 - rut * packedSnow * min(x * 9.0, 1.35);
-            albedo *= 1.0 + fade * (0.15 * bank - 0.30 * packedSnow);
-            N = normalize(N + vec3(sign(dPath) * slope * fade, 0.0, 0.0));
+            albedo *= 1.0 + fade * (0.12 * bank - 0.40 * packedSnow);
+            mediump float tilt = sign(dPath) * slope * fade;
+            N = normalize(N + (crossLane ? vec3(0,0,tilt) : vec3(tilt,0,0)));
         }
     } else if (matId >= 1.8 && matId <= 2.3) {
         mediump vec3 pineDeep = mix(vec3(0.022, 0.056, 0.030), vec3(0.082, 0.165, 0.072), pbr.r * 0.82 + 0.08);
@@ -743,23 +862,30 @@ void main() {
         albedo = mix(distPine, vec3(0.86, 0.91, 0.97), distSnow);
     } else if (matId > 8.5 && matId < 9.5) {
         // Rugged weathered Nordic rough-sawn pine/spruce timber + stacked log curvature & chinking grooves!
-        mediump float grainT = smoothstep(0.06, 0.82, pbr.r);
-        mediump vec3 rawWood = mix(vec3(0.14, 0.11, 0.09), vec3(0.42, 0.36, 0.29), grainT);
+        mediump float grainT = pbr.r;
+        mediump vec3 rawWood = mix(vec3(0.131, 0.094, 0.065), vec3(0.259, 0.191, 0.136), grainT);
         mediump float silverAge = smoothstep(0.28, 0.85, Nm.y) * smoothstep(0.24, 0.78, 0.35 + pbr.r * 0.65);
-        albedo = mix(rawWood, vec3(0.50, 0.49, 0.46), silverAge * 0.55);
-        mediump float fiberN = sin(float(v_uv_mat.x) * 42.0 + pbr.r * 6.0) * 0.10;
-        N = normalize(N + vec3(0.0, fiberN, 0.0));
+        albedo = mix(rawWood, vec3(0.50, 0.49, 0.46), silverAge * 0.32);
         mediump float dampBase = 1.0 - smoothstep(0.0, 0.90, float(v_world_tile.w));
-        albedo *= mix(1.0, 0.84, dampBase * 0.50);
+        albedo *= 1.0 - 0.34 * dampBase;
         mediump float plankDust = smoothstep(0.76, 0.96, Nm.y) * smoothstep(0.45, 0.80, pbr.r) * (1.0 - dampBase);
         albedo = mix(albedo, vec3(0.84, 0.89, 0.96), plankDust * 0.30);
+        if (weight > 0.46 && weight < 0.50) {
+            mediump vec2 wall = v_uv_mat.xy;
+            mediump float course = fract((wall.y+1.19)*3.25);
+            mediump float seam = smoothstep(0.34,0.50,abs(course-0.50));
+            albedo *= (1.08-0.56*seam) * mix(0.8,1.1,pbr.r);
+            mediump vec2 sash = max(abs(vec2((abs(wall.x)-0.29)*7.0,wall.y))-vec2(0.52,0.64),0.0);
+            mediump float spill = max(0.0,1.0-dot(sash,sash)*2.6);
+            localGlow = albedo * vec3(0.92,0.38,0.12) * (spill * spill);
+        }
         if (abs(Nm.y) < 0.35 && float(v_world_tile.w) > 0.26 && float(v_world_tile.w) < 2.85 && weight > 0.24 && weight < 0.33) {
             mediump vec2 wall = v_uv_mat.xy;
             mediump float course = (wall.y + 1.33) * 3.57143;
             mediump float logArc = fract(course) * 2.0 - 1.0;
             mediump float seam = smoothstep(0.81, 0.99, abs(logArc) + (pbr.r - 0.5) * 0.16);
             mediump float tone = fract(floor(course) * 0.618);
-            albedo *= vec3(0.78, 0.96, 1.08) * (0.80 + 0.32 * tone);
+            albedo *= vec3(0.95, 1.0, 1.04) * (0.82 + 0.30 * tone);
             N = normalize(N + vec3(0.0, logArc * 0.88, 0.0));
             albedo *= mix(1.0 - 0.22 * logArc * logArc, 0.16, seam);
 
@@ -769,7 +895,7 @@ void main() {
             mediump vec2 lamp = wall - vec2(-0.87, 0.09);
             mediump float lampFalloff = max(0.0, 1.0 - dot(lamp, lamp)) * step(0.30, weight);
             localGlow = albedo * (vec3(0.185, 0.190, 0.205) * (0.88 + 0.58 * logArc)
-                        + vec3(1.0, 0.45, 0.14) * (0.46 * spill * spill + 1.45 * lampFalloff * lampFalloff));
+                        + vec3(1.0, 0.45, 0.14) * (0.88 * spill * spill + 1.85 * lampFalloff * lampFalloff));
         }
     } else if (matId > 9.5 && matId < 10.5) {
         // Realistic Caribou / Stag winter coat: silky directional hair strands + soft guard-hair tonal breakup (0 extra taps!)
@@ -795,6 +921,7 @@ void main() {
         albedo = mix(albedo, vec3(0.015, 0.015, 0.018), isEyeOrNose);
         mediump float hoofSnow = (1.0 - smoothstep(0.03, 0.24, float(v_world_tile.w))) * smoothstep(0.25, 0.75, pbr.r) * (1.0 - isEyeOrNose);
         albedo = mix(albedo, vec3(0.84, 0.89, 0.96), hoofSnow * 0.58);
+        if (u_furShell > 0.01) albedo *= mix(0.76, 1.18, u_furShell);
     } else if (matId > 5.5 && matId < 6.5) {
         // Sinister Wendigo: Matted winter pelt fibers -> necrotic skin -> dried gore -> bleached stag skull/fangs -> glowing pinpoint eyes!
         mediump float part = clamp(float(v_uv_mat.w) * 0.5 + 0.5, 0.0, 1.0);
@@ -811,6 +938,7 @@ void main() {
         albedo = mix(albedo, stagBone, smoothstep(0.62, 0.86, part));
         mediump float isBeastEye = smoothstep(0.955, 0.990, part);
         localGlow = isBeastEye * vec3(4.4, 0.42, 0.08) * (0.82 + 0.18 * sin(u_time * 13.0));
+        if (u_furShell > 0.01) albedo *= mix(0.72, 1.24, u_furShell);
         albedo = mix(albedo, vec3(1.0, 0.24, 0.06), isBeastEye);
     } else if (isWaterMirror > 0.5) {
         // Dark Reflective Mirror Pond & River Channel with Shoreline Shelf-Ice Meniscus!
@@ -818,6 +946,7 @@ void main() {
         bool isRiver = float(v_world_tile.y) < 5.2;
         mediump float depthM = weight;
         mediump vec3 beerCol = mix(vec3(0.021, 0.039, 0.052), vec3(0.006, 0.012, 0.018), smoothstep(0.04, 0.55, depthM));
+        beerCol += vec3(0.026,0.043,0.046) * (caustic * caustic * max(0.0, 1.0 - 3.0 * depthM) * max(u_sunDir.y, 0.0));
         if (isRiver && u_coldSnap.w > 0.15) {
             // River UV.y already contains signed cross-channel position times 2.2.
             mediump float dRel = v_uv_mat.y * (1.0 / 2.2) + (waveH - 0.5) * 0.15;
@@ -839,7 +968,7 @@ void main() {
         : ((isWaterMirror > 0.5) ? ((float(v_world_tile.y) < 5.2 && u_coldSnap.w > 0.15) ? 0.30 : 0.07)
         : ((matId > 8.5 && matId < 9.5) ? clamp(0.84 + (1.0 - pbr.r) * 0.14, 0.82, 0.96)
         : ((matId > 9.5 && matId < 10.5 && float(v_uv_mat.w) < -0.58) ? 0.12
-        : mix(v_col_rough.a, pbr.g, 0.60))));
+        : mix(u_passMode < 0.5 ? 0.55 : v_col_rough.a, pbr.g, 0.60))));
     matRough = mix(matRough, max(matRough, 0.26), smoothstep(22.0, 75.0, pixDist));
     mediump float specBlend = (u_simplePass < 0.5) ? ((isWaterMirror > 0.5) ? 1.0 : (1.0 - smoothstep(20.0, 34.0, pixDist))) : 0.0;
     // Evaluate lighting after the trail and log courses perturb N.
@@ -859,7 +988,7 @@ void main() {
     mediump float rawA = float(wmap.a);
     mediump float crispSun = smoothstep(0.06, 0.94, rawA);
     // Pure uncorrupted 8-bit canopy AO from wmap.b (independent of sun shadows & firelight!)
-    mediump float canopyAO = mix(0.24, 1.0, float(wmap.b));
+    mediump float canopyAO = mix(0.16, 1.0, float(wmap.b));
     mediump float treeBaseMask = (isWaterMirror > 0.5) ? 1.0 : mix(canopyAO, 1.0, isFoliage * 0.65);
     mediump float totalAO = (isWaterMirror > 0.5) ? 1.0 : (v_norm_ao.w * cavAO * treeBaseMask);
     mediump float stormCloud = clamp((u_weatherVec.x - 0.35) / 0.65, 0.0, 1.0);
@@ -894,7 +1023,7 @@ void main() {
     }
 
     mediump float omndl = 1.0 - ndl;
-    mediump vec3 snowSSS = isSnowMat * u_shSky * ((omndl * omndl) * 0.18 * totalAO * nightCanopy * specBlend);
+    mediump vec3 snowSSS = isSnowMat * skyGI * vec3(0.15,0.21,0.27) * (omndl * omndl * specBlend);
 
     if (specBlend > 0.01) {
         mediump vec3 F = mix(vec3(mix(0.04, 0.02, isWaterMirror)), albedo, isMetal);
@@ -959,8 +1088,8 @@ void main() {
 
     mediump vec3 col = (directDiff + directSpec + giDiff + giSpec + localGlow) * u_exposure;
     mediump float fDist = smoothstep(u_weatherVec.z, u_weatherVec.w, pixDist);
-    mediump float nearMist = smoothstep(10.0, 55.0, pixDist) * 0.24 * clamp(1.0 - max(0.0, float(v_world_tile.y) - 6.0) * 0.028, 0.25, 1.0);
-    mediump float vMist = clamp((4.5 - float(v_world_tile.y)) * 0.08, 0.0, 0.45) * smoothstep(18.0, 62.0, pixDist);
+    // Denser air along the river, thinner at the treetops.
+    mediump float nearMist = clamp(pixDist * 0.021 - 0.18, 0.0, 1.0) * clamp(0.42 - float(v_world_tile.y) * 0.023, 0.10, 0.42);
     if (u_weatherVec.z < 4.0) {
         // Low fog scatters skylight. Keep the near fire and windows warm.
         mediump vec3 air = u_shSky * 0.72 + vec3(0.012, 0.020, 0.033);
@@ -970,10 +1099,10 @@ void main() {
             mediump float along = clamp(-dot(toFire, V), 0.0, pixDist);
             highp vec3 offset = toFire + V * along;
             mediump float scatter = max(0.0, 1.0 - 0.36 * dot(offset, offset));
-            col += u_cellLightsCol[0].rgb * (0.061 * scatter * scatter * u_exposure);
+            col += u_cellLightsCol[0].rgb * (scatter * (0.024 + 0.054 * scatter) * u_exposure);
         }
-        col = mix(col, air * u_exposure, max(fDist, 0.23 * smoothstep(0.0, 19.0, pixDist)));
-    } else col = mix(col, v_fog_sh.rgb * u_exposure, clamp(1.0 - (1.0 - fDist) * (1.0 - max(nearMist, vMist * 0.38)), 0.0, 1.0));
+        col = mix(col, air * u_exposure, mix(nearMist, 1.0, fDist));
+    } else col = mix(col, v_fog_sh.rgb * u_exposure, mix(nearMist, 1.0, fDist));
     col *= 0.78;
     col = (col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14);
     col = sqrt(max(col, 0.0));
@@ -1029,7 +1158,9 @@ void main() {
     mediump vec3 alb = mix(needles, vec3(0.86,0.91,0.98), snow);
     mediump vec3 indirect = u_shSky * 0.84 + vec3(wmap.rg,wmap.g) * 0.62;
     mediump vec3 col = alb * (indirect * ao + u_sunCol * (0.31831 * wrap * sun * v_norm_ao.w));
-    mediump float haze = max(smoothstep(u_fogRange.x, u_fogRange.y, dist), smoothstep(10.0,55.0,dist)*0.24);
+    mediump float haze = mix(
+        clamp(dist * 0.021 - 0.18, 0.0, 1.0) * clamp(0.42 - float(v_world_tile.y) * 0.023, 0.10, 0.42),
+        1.0, smoothstep(u_fogRange.x, u_fogRange.y, dist));
     mediump vec3 air = u_fogRange.x < 4.0 ? u_shSky * 0.72 + vec3(0.012,0.020,0.033) : v_fog_sh.rgb;
     col = mix(col, air, haze) * u_exposure;
     col *= 0.78;
@@ -1060,12 +1191,14 @@ void main() {
     } else {
         uint idx = uint(max(0.0, a_inst.w));
         uvec4 ram = texelFetch(u_dataRam, ivec2(int(idx & 255u), int(idx >> 8u)), 0);
-        float pH = float(ram.y & 255u) * 0.125, pC = float((ram.z >> 8u) & 255u) * 0.05, pY = float(ram.z & 255u) * 0.02464;
+        float pH = float(ram.y & 255u) * (1.0 / 6.0), pC = float((ram.z >> 8u) & 255u) * 0.05, pY = float(ram.z & 255u) * 0.02464;
         float fallAng = float(ram.x >> 8u) * (1.70 / 255.0);
         float c = cos(pY), s = sin(pY);
         float mf = float(a_mat_flags.x);
         bool is_crown = (abs(mf - 2.0) < 0.5 || abs(mf - 8.0) < 0.5 || abs(mf - 16.0) < 0.5);
         vec3 lp = (mf > 16.5) ? (a_pos_ao.xyz * pH) : (is_crown ? vec3(a_pos_ao.x * pC * 11.2, a_pos_ao.y * pH, a_pos_ao.z * pC * 11.2) : (a_pos_ao.xyz * (pC > 0.05 ? pC : 1.0)));
+        if (mf > 16.5) lp.xz *= pH < 8.0 ? 0.94 : 0.82;
+        if (mf > 16.5 || is_crown) lp.x += (float(ram.y >> 8u) - 128.0) * 0.0012 * lp.y;
         if (fallAng > 0.005) {
             float cf = cos(fallAng), sf = sin(fallAng);
             lp = vec3(lp.x, lp.y * cf - lp.z * sf, lp.y * sf + lp.z * cf);

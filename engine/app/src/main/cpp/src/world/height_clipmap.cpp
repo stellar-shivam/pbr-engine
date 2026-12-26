@@ -1,4 +1,5 @@
 #include "world/height_clipmap.hpp"
+#include "world/village.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -70,14 +71,14 @@ bool HeightClipmap::eval_tower_walk(float wx, float wz, float cur_feet_y, bool s
         float px = lx - pp[0], pz = lz - pp[1];
         float d2 = px * px + pz * pz;
         constexpr float minR = 0.52f;
-        if (d2 < minR * minR && d2 > 1e-6f && cur_feet_y < TOWER_BASE_Y + LANDMARK_SCALE * 13.0f) {
+        if (d2 < minR * minR && d2 > 1e-6f && cur_feet_y < TOWER_BASE_Y + TOWER_Y_SCALE * 13.0f) {
             float d = std::sqrt(d2);
             lx = pp[0] + (px / d) * minR;
             lz = pp[1] + (pz / d) * minR;
         }
     }
 
-    float lh = (cur_feet_y - TOWER_BASE_Y) / LANDMARK_SCALE;
+    float lh = (cur_feet_y - TOWER_BASE_Y) / TOWER_Y_SCALE;
     // Block walking sideways through bottom perimeter guardrails from outside (only South entrance x in [-1.65, -0.05] is open!)
     if (!stay_on_tower && lh < 0.70f && std::abs(lx) < 2.38f && std::abs(lz) < 2.38f) {
         bool in_entry = (lx >= -1.65f && lx <= -0.05f && lz > 0.65f);
@@ -102,9 +103,9 @@ bool HeightClipmap::eval_tower_walk(float wx, float wz, float cur_feet_y, bool s
         bool in_hatch = (lx >= -1.52f && lx <= -0.15f && lz >= -1.05f && lz <= 1.15f);
         if (in_hatch && lh < 13.05f) {
             float t = clampf((1.15f - lz) / 2.30f, 0.0f, 1.0f);
-            out_floor_y = TOWER_BASE_Y + LANDMARK_SCALE * (10.60f + t * 2.65f);
+            out_floor_y = TOWER_BASE_Y + TOWER_Y_SCALE * (10.60f + t * 2.65f);
         } else {
-            out_floor_y = TOWER_BASE_Y + LANDMARK_SCALE * (13.25f);
+            out_floor_y = TOWER_BASE_Y + TOWER_Y_SCALE * (13.25f);
             lx = clampf(lx, -2.14f, 2.14f);
             lz = clampf(lz, -2.14f, 2.14f);
         }
@@ -156,7 +157,7 @@ bool HeightClipmap::eval_tower_walk(float wx, float wz, float cur_feet_y, bool s
         lx = clampf(lx, -1.82f, 1.82f);
         lz = clampf(lz, -1.94f, 1.94f);
     }
-    out_floor_y = TOWER_BASE_Y + LANDMARK_SCALE * (best_y);
+    out_floor_y = TOWER_BASE_Y + TOWER_Y_SCALE * (best_y);
     out_nx = TOWER_X + lx * LANDMARK_SCALE;
     out_nz = TOWER_Z + lz * LANDMARK_SCALE;
     return true;
@@ -232,6 +233,7 @@ SectorPondInfo HeightClipmap::get_sector_pond(int32_t sx, int32_t sz) {
     if (h < 0.72f) return {};
     float px = static_cast<float>(sx) * 64.0f + 14.0f + hash2u(sx + 3, sz) * 36.0f;
     float pz = static_cast<float>(sz) * 64.0f + 14.0f + hash2u(sz + 5, sx) * 36.0f;
+    if (pz < -32 && pz > -141 && std::abs(px-village::X) < 47) return {};
     if (river_perp_dist(px, pz) < river_half_width(px) * 3.0f) return {};
     if (std::hypot(px - TOWER_X, pz - TOWER_Z) < 12.0f) return {};
     float wy = terrain_base(px, pz) - 0.12f;
@@ -309,6 +311,15 @@ float HeightClipmap::terrain_height(float x, float z) {
     float h = terrain_base(x, z);
     h = apply_river_channel(x, z, h);
     h = apply_tower_pad(x, z, h);
+    if (z < -36 && z > -141 && std::abs(x-village::X) < 49) {
+        // Ease out of the river bank onto a gently rising terrace.
+        float blend = smoothstepf((-z-36)*0.083333f) * smoothstepf((z+141)*0.0625f)
+                    * smoothstepf((49-std::abs(x-village::X))*0.076923f);
+        float deck = village::Y - (z-village::Z)*0.052f + 0.24f*std::sin(x*0.22f);
+        float lane = std::min(std::abs(x-village::road(z)),std::min(std::abs(z+75),std::abs(z+103)));
+        float drift = std::max(0.0f,1.0f-0.55f*(lane-2.0f)*(lane-2.0f));
+        h += blend * (deck + drift*drift*0.19f - 0.13f*smoothstepf(1.6f-lane) - h);
+    }
     // Accumulation beside the clearing trail, shared by collision, decals and rendering.
     if (x > -5.0f && x < 4.0f && z > 9.0f && z < 30.0f) {
         const float phase = std::sin((25.0f - z) * 0.14f);

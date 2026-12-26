@@ -35,6 +35,7 @@ public:
     GLsizei index_count() const { return idx_count_; }
     uint32_t visible_count() const { return vis_count_; }
     uint32_t visible_tris() const { return vis_count_ * static_cast<uint32_t>(idx_count_ / 3); }
+    bool any_near_cam() const { return near_cam_; }
     int32_t stampeding_count() const { return stampede_cnt_; }
     bool any_near_alert() const { return stampede_cnt_ > 0; }
 
@@ -56,6 +57,7 @@ private:
 
     std::vector<float> vis_insts_; // Pre-reserved NUM_ANIMALS * 4 floats
     uint32_t vis_count_ = 0;
+    bool near_cam_ = false;
 };
 
 } // namespace taiga

@@ -1,4 +1,5 @@
 #include "gameplay/sim_loop.hpp"
+#include "world/village.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -211,6 +212,7 @@ void GameSimulation::step_and_render(float dt_sec, const PlayerInput& input, GlC
         in_cabin_ = false;
     }
     if (walk_grounded_) {
+        village::collide(adj_x,adj_z);
         nx = adj_x;
         nz = adj_z;
     }
@@ -333,7 +335,9 @@ void GameSimulation::step_and_render(float dt_sec, const PlayerInput& input, GlC
         static_lights.push_back({HeightClipmap::CABIN_X + 1.15f, HeightClipmap::CABIN_BASE_Y + 0.95f, HeightClipmap::CABIN_Z + 0.85f,
                                  9.5f, 2.85f * sh, 0.98f * sh, 0.22f * sh});
     } else {
-        static_lights.push_back({HeightClipmap::TOWER_X + 1.62f, HeightClipmap::TOWER_BASE_Y + 15.63f, HeightClipmap::TOWER_Z - 1.84f,
+        static_lights.push_back({HeightClipmap::TOWER_X + 1.62f * HeightClipmap::LANDMARK_SCALE,
+                                 HeightClipmap::TOWER_BASE_Y + 15.63f * HeightClipmap::TOWER_Y_SCALE,
+                                 HeightClipmap::TOWER_Z - 1.84f * HeightClipmap::LANDMARK_SCALE,
                                  16.0f, 2.50f, 0.96f, 0.24f});
     }
     std::vector<LocalLightInject> lights = static_lights;
@@ -554,7 +558,7 @@ void GameSimulation::step_and_render(float dt_sec, const PlayerInput& input, GlC
     float inst_fps = 1.0f / clampf(dt_sec, 0.004f, 0.25f);
     smooth_fps_ += (inst_fps - smooth_fps_) * clampf(dt_sec * 4.5f, 0.04f, 0.35f);
     settings_.stat_fps = smooth_fps_;
-    settings_.stat_tris = cull_out_.total_tris;
+    settings_.stat_tris = last_tris();
     settings_.stat_temp_n = clampf(coop_.local_player().body_temp * 0.01f, 0.0f, 1.0f);
     settings_.stat_dread_n = clampf(coop_.global_fear_pool() / 500.0f, 0.0f, 1.0f);
     settings_.stat_spear_heat = coop_.local_player().spear_heat;
@@ -629,6 +633,7 @@ void GameSimulation::step_and_render(float dt_sec, const PlayerInput& input, GlC
     float shake_roll = std::cos(quake_phase_ * 0.85f) * 0.016f * beast_quake_;
 
     Vec3 nearest_camp{4.6f, cfy - 0.35f, 13.8f};
+    settings_.thermal_rung = hwc.rung();
     renderer_.render_frame(hwc.active_w(), hwc.active_h(), yaw_ + shake_yaw, pitch_ + shake_pitch, time_sec_,
                            origin_, cells_, height_clip_, cascaded_3d_, hero_shadow_,
                            weather_sky_, mobs_, pak_, cull_out_, lights,

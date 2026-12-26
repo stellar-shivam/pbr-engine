@@ -339,6 +339,7 @@ void WildlifeVatSystem::step_and_cull(float dt_sec, float time_sec, const Origin
     stampede_cnt_ = 0;
     vis_insts_.clear();
     vis_count_ = 0;
+    near_cam_ = false;
 
     Vec4 planes[6];
     extract_frustum_planes(vp, planes);
@@ -423,6 +424,7 @@ void WildlifeVatSystem::step_and_cull(float dt_sec, float time_sec, const Origin
         uint32_t cl_b  = static_cast<uint32_t>(clip_[i] & 3u);
         uint32_t code  = yaw_b | (ph_b << 8u) | (cl_b << 14u);
 
+        if (dp < 14.5f) near_cam_ = true;
         vis_insts_.push_back(rx);
         vis_insts_.push_back(py_[i]);
         vis_insts_.push_back(rz);
