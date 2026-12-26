@@ -141,8 +141,9 @@ void WorldRenderer::destroy_refl_fbo() {
 }
 
 bool WorldRenderer::init(GlContext& gl_ctx, AAssetManager* /*asset_mgr*/) {
-    prog_world_   = gl_ctx.compile_or_load_program("world_v82", shaders::kVS_World, shaders::kFS_World);
-    prog_cutout_  = gl_ctx.compile_or_load_program("cutout_v44", shaders::kVS_World, shaders::kFS_CutoutTwig);
+    prog_world_   = gl_ctx.compile_or_load_program("world_v83", shaders::kVS_World, shaders::kFS_World);
+    prog_terrain_ = gl_ctx.compile_or_load_program("terrain_v1", shaders::kVS_World, shaders::kFS_Terrain);
+    prog_cutout_  = gl_ctx.compile_or_load_program("cutout_v45", shaders::kVS_World, shaders::kFS_CutoutTwig);
     prog_depth_   = gl_ctx.compile_or_load_program("depth_v6", shaders::kVS_DepthHero, shaders::kFS_DepthEmpty);
     prog_decal_   = gl_ctx.compile_or_load_program("decal_v10", shaders::kVS_ContactDecal, shaders::kFS_ContactDecal);
     prog_sky_     = gl_ctx.compile_or_load_program("sky_v9", shaders::kVS_Fullscreen, shaders::kFS_SkyClouds);
@@ -155,71 +156,74 @@ bool WorldRenderer::init(GlContext& gl_ctx, AAssetManager* /*asset_mgr*/) {
     scratch_inst_.reserve(8192);
     scratch_decals_.reserve(512);
 
-    if (prog_world_) {
-        glUseProgram(prog_world_);
-        uW_.viewProj       = glGetUniformLocation(prog_world_, "u_viewProj");
-        uW_.lightVP        = glGetUniformLocation(prog_world_, "u_lightVP");
-        uW_.camPos         = glGetUniformLocation(prog_world_, "u_camPos");
-        uW_.originXZ       = glGetUniformLocation(prog_world_, "u_originXZ");
-        uW_.terrainSnap    = glGetUniformLocation(prog_world_, "u_terrainSnap");
-        uW_.heightClip     = glGetUniformLocation(prog_world_, "u_heightClip");
-        uW_.lutPhase       = glGetUniformLocation(prog_world_, "u_lutPhase");
-        uW_.sunDir         = glGetUniformLocation(prog_world_, "u_sunDir");
-        uW_.sunCol         = glGetUniformLocation(prog_world_, "u_sunCol");
-        uW_.shSky          = glGetUniformLocation(prog_world_, "u_shSky");
-        uW_.shGround       = glGetUniformLocation(prog_world_, "u_shGround");
-        uW_.shBounce       = glGetUniformLocation(prog_world_, "u_shBounce");
-        uW_.skyTopCol      = glGetUniformLocation(prog_world_, "u_skyTopCol");
-        uW_.horizonCol     = glGetUniformLocation(prog_world_, "u_horizonCol");
-        uW_.time           = glGetUniformLocation(prog_world_, "u_time");
-        uW_.windMul        = glGetUniformLocation(prog_world_, "u_windMul");
-        uW_.moveSpd        = glGetUniformLocation(prog_world_, "u_moveSpd");
-        uW_.biomeRow       = glGetUniformLocation(prog_world_, "u_biomeRow");
-        uW_.boneBase       = glGetUniformLocation(prog_world_, "u_boneBase");
-        uW_.boneStride     = glGetUniformLocation(prog_world_, "u_boneStride");
-        uW_.beastPos       = glGetUniformLocation(prog_world_, "u_beastPos");
-        uW_.splashes       = glGetUniformLocation(prog_world_, "u_splashes");
-        uW_.splashAge      = glGetUniformLocation(prog_world_, "u_splashAge");
-        uW_.minPixRad      = glGetUniformLocation(prog_world_, "u_minPixRad");
-        uW_.windOffset     = glGetUniformLocation(prog_world_, "u_windOffset");
-        uW_.weatherVec     = glGetUniformLocation(prog_world_, "u_weatherVec");
-        uW_.exposure       = glGetUniformLocation(prog_world_, "u_exposure");
-        uW_.casc[0]        = glGetUniformLocation(prog_world_, "u_casc0");
-        uW_.casc[1]        = glGetUniformLocation(prog_world_, "u_casc1");
-        uW_.casc[2]        = glGetUniformLocation(prog_world_, "u_casc2");
-        uW_.casc[3]        = glGetUniformLocation(prog_world_, "u_casc3");
-        uW_.cascPrev[0]    = glGetUniformLocation(prog_world_, "u_cascPrev0");
-        uW_.cascPrev[1]    = glGetUniformLocation(prog_world_, "u_cascPrev1");
-        uW_.cascPrev[2]    = glGetUniformLocation(prog_world_, "u_cascPrev2");
-        uW_.cascPrev[3]    = glGetUniformLocation(prog_world_, "u_cascPrev3");
-        uW_.cascSlot       = glGetUniformLocation(prog_world_, "u_cascSlot");
-        uW_.reflBounds     = glGetUniformLocation(prog_world_, "u_reflBounds");
-        uW_.reflPrevVP = glGetUniformLocation(prog_world_, "u_reflPrevVP");
-        uW_.reflMix = glGetUniformLocation(prog_world_, "u_reflMix");
-        glUniform1i(glGetUniformLocation(prog_world_, "u_reflHistory"), 9);
-        uW_.reflVP         = glGetUniformLocation(prog_world_, "u_reflVP");
-        uW_.reflPlaneY     = glGetUniformLocation(prog_world_, "u_reflPlaneY");
-        uW_.reflFade       = glGetUniformLocation(prog_world_, "u_reflFade");
-        uW_.cellLightCount = glGetUniformLocation(prog_world_, "u_cellLightCount");
-        uW_.cellLightsPos  = glGetUniformLocation(prog_world_, "u_cellLightsPos");
-        uW_.cellLightsCol  = glGetUniformLocation(prog_world_, "u_cellLightsCol");
-        uW_.flashDir       = glGetUniformLocation(prog_world_, "u_flashDir");
-        uW_.passMode       = glGetUniformLocation(prog_world_, "u_passMode");
-        uW_.pomOn          = glGetUniformLocation(prog_world_, "u_pomOn");
-        uW_.simplePass     = glGetUniformLocation(prog_world_, "u_simplePass");
-        uW_.lodScale       = glGetUniformLocation(prog_world_, "u_lodScale");
-        uW_.coldSnap       = glGetUniformLocation(prog_world_, "u_coldSnap");
-        uW_.furShell       = glGetUniformLocation(prog_world_, "u_furShell");
-        glUniform1i(glGetUniformLocation(prog_world_, "u_pbrArray"), 0);
-        glUniform1i(glGetUniformLocation(prog_world_, "u_casc3d"), 1);
-        glUniform1i(glGetUniformLocation(prog_world_, "u_noiseLut"), 2);
-        glUniform1i(glGetUniformLocation(prog_world_, "u_reflMap"), 3);
-        glUniform1i(glGetUniformLocation(prog_world_, "u_heroShadow"), 4);
-        glUniform1i(glGetUniformLocation(prog_world_, "u_heightMap"), 5);
-        glUniform1i(glGetUniformLocation(prog_world_, "u_dataRam"), 6);
-        glUniform1i(glGetUniformLocation(prog_world_, "u_biomeLut"), 7);
-        glUniform1i(glGetUniformLocation(prog_world_, "u_boneTex"), 8);
-    }
+    auto init_world_locs = [](GLuint prog, WorldLocs& L) {
+        if (!prog) return;
+        glUseProgram(prog);
+        L.viewProj       = glGetUniformLocation(prog, "u_viewProj");
+        L.lightVP        = glGetUniformLocation(prog, "u_lightVP");
+        L.camPos         = glGetUniformLocation(prog, "u_camPos");
+        L.originXZ       = glGetUniformLocation(prog, "u_originXZ");
+        L.terrainSnap    = glGetUniformLocation(prog, "u_terrainSnap");
+        L.heightClip     = glGetUniformLocation(prog, "u_heightClip");
+        L.lutPhase       = glGetUniformLocation(prog, "u_lutPhase");
+        L.sunDir         = glGetUniformLocation(prog, "u_sunDir");
+        L.sunCol         = glGetUniformLocation(prog, "u_sunCol");
+        L.shSky          = glGetUniformLocation(prog, "u_shSky");
+        L.shGround       = glGetUniformLocation(prog, "u_shGround");
+        L.shBounce       = glGetUniformLocation(prog, "u_shBounce");
+        L.skyTopCol      = glGetUniformLocation(prog, "u_skyTopCol");
+        L.horizonCol     = glGetUniformLocation(prog, "u_horizonCol");
+        L.time           = glGetUniformLocation(prog, "u_time");
+        L.windMul        = glGetUniformLocation(prog, "u_windMul");
+        L.moveSpd        = glGetUniformLocation(prog, "u_moveSpd");
+        L.biomeRow       = glGetUniformLocation(prog, "u_biomeRow");
+        L.boneBase       = glGetUniformLocation(prog, "u_boneBase");
+        L.boneStride     = glGetUniformLocation(prog, "u_boneStride");
+        L.beastPos       = glGetUniformLocation(prog, "u_beastPos");
+        L.splashes       = glGetUniformLocation(prog, "u_splashes");
+        L.splashAge      = glGetUniformLocation(prog, "u_splashAge");
+        L.minPixRad      = glGetUniformLocation(prog, "u_minPixRad");
+        L.windOffset     = glGetUniformLocation(prog, "u_windOffset");
+        L.weatherVec     = glGetUniformLocation(prog, "u_weatherVec");
+        L.exposure       = glGetUniformLocation(prog, "u_exposure");
+        L.casc[0]        = glGetUniformLocation(prog, "u_casc0");
+        L.casc[1]        = glGetUniformLocation(prog, "u_casc1");
+        L.casc[2]        = glGetUniformLocation(prog, "u_casc2");
+        L.casc[3]        = glGetUniformLocation(prog, "u_casc3");
+        L.cascPrev[0]    = glGetUniformLocation(prog, "u_cascPrev0");
+        L.cascPrev[1]    = glGetUniformLocation(prog, "u_cascPrev1");
+        L.cascPrev[2]    = glGetUniformLocation(prog, "u_cascPrev2");
+        L.cascPrev[3]    = glGetUniformLocation(prog, "u_cascPrev3");
+        L.cascSlot       = glGetUniformLocation(prog, "u_cascSlot");
+        L.reflBounds     = glGetUniformLocation(prog, "u_reflBounds");
+        L.reflPrevVP     = glGetUniformLocation(prog, "u_reflPrevVP");
+        L.reflMix        = glGetUniformLocation(prog, "u_reflMix");
+        L.reflVP         = glGetUniformLocation(prog, "u_reflVP");
+        L.reflPlaneY     = glGetUniformLocation(prog, "u_reflPlaneY");
+        L.reflFade       = glGetUniformLocation(prog, "u_reflFade");
+        L.cellLightCount = glGetUniformLocation(prog, "u_cellLightCount");
+        L.cellLightsPos  = glGetUniformLocation(prog, "u_cellLightsPos");
+        L.cellLightsCol  = glGetUniformLocation(prog, "u_cellLightsCol");
+        L.flashDir       = glGetUniformLocation(prog, "u_flashDir");
+        L.passMode       = glGetUniformLocation(prog, "u_passMode");
+        L.pomOn          = glGetUniformLocation(prog, "u_pomOn");
+        L.simplePass     = glGetUniformLocation(prog, "u_simplePass");
+        L.lodScale       = glGetUniformLocation(prog, "u_lodScale");
+        L.coldSnap       = glGetUniformLocation(prog, "u_coldSnap");
+        L.furShell       = glGetUniformLocation(prog, "u_furShell");
+        glUniform1i(glGetUniformLocation(prog, "u_pbrArray"), 0);
+        glUniform1i(glGetUniformLocation(prog, "u_casc3d"), 1);
+        glUniform1i(glGetUniformLocation(prog, "u_noiseLut"), 2);
+        glUniform1i(glGetUniformLocation(prog, "u_reflMap"), 3);
+        glUniform1i(glGetUniformLocation(prog, "u_heroShadow"), 4);
+        glUniform1i(glGetUniformLocation(prog, "u_heightMap"), 5);
+        glUniform1i(glGetUniformLocation(prog, "u_dataRam"), 6);
+        glUniform1i(glGetUniformLocation(prog, "u_biomeLut"), 7);
+        glUniform1i(glGetUniformLocation(prog, "u_boneTex"), 8);
+        glUniform1i(glGetUniformLocation(prog, "u_reflHistory"), 9);
+    };
+    init_world_locs(prog_world_, uW_);
+    init_world_locs(prog_terrain_, uT_);
     if (prog_cutout_) {
         glUseProgram(prog_cutout_);
         uC_.viewProj   = glGetUniformLocation(prog_cutout_, "u_viewProj");
@@ -358,7 +362,7 @@ void WorldRenderer::destroy() {
     destroy_scene_fbo();
     destroy_refl_fbo();
     auto del = [](GLuint& p) { if (p) { glDeleteProgram(p); p = 0; } };
-    del(prog_world_); del(prog_cutout_); del(prog_depth_); del(prog_decal_);
+    del(prog_world_); del(prog_terrain_); del(prog_cutout_); del(prog_depth_); del(prog_decal_);
     del(prog_sky_); del(prog_weather_); del(prog_shafts_); del(prog_post_); del(prog_hud_);
     if (empty_vao_) { glDeleteVertexArrays(1, &empty_vao_); empty_vao_ = 0; }
     has_prev_cam_ = false;
@@ -645,27 +649,9 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
     // -------------------------------------------------------------------------
     // PASS 2: Solid Opaque HSR World FIRST (with shared helper + quarter-res Planar Water Mirror FBO!)
     // -------------------------------------------------------------------------
-    glUseProgram(prog_world_);
-    glUniformMatrix4fv(uW_.lightVP, 1, GL_FALSE, light_vp.m);
-    glUniform2f(uW_.originXZ, origin.origin_x, origin.origin_z);
     float snap_x = std::floor(origin.rel_pos.x / 16.0f) * 16.0f, snap_z = std::floor(origin.rel_pos.z / 16.0f) * 16.0f;
-    glUniform2f(uW_.terrainSnap, snap_x, snap_z);
-    glUniform3f(uW_.heightClip, hclip.min_x(), hclip.min_z(), hclip.inv_span());
-    glUniform2f(uW_.lutPhase, origin.lut_phase.x, origin.lut_phase.y);
-    glUniform3f(uW_.sunDir, atmo.sun_dir.x, atmo.sun_dir.y, atmo.sun_dir.z);
-    glUniform3f(uW_.sunCol, atmo.sun_col.x, atmo.sun_col.y, atmo.sun_col.z);
-    glUniform3f(uW_.shSky, atmo.sh_sky.x, atmo.sh_sky.y, atmo.sh_sky.z);
-    glUniform3f(uW_.shGround, atmo.sh_ground.x, atmo.sh_ground.y, atmo.sh_ground.z);
-    glUniform3f(uW_.shBounce, atmo.sh_bounce.x, atmo.sh_bounce.y, atmo.sh_bounce.z);
-    glUniform3f(uW_.skyTopCol, atmo.sky_top.x, atmo.sky_top.y, atmo.sky_top.z);
-    glUniform3f(uW_.horizonCol, atmo.horizon_col.x, atmo.horizon_col.y, atmo.horizon_col.z);
-    glUniform1f(uW_.time, time_sec);
-    glUniform1f(uW_.windMul, wind_mul);
-    glUniform1f(uW_.moveSpd, cam_vel.w);
-    glUniform1i(uW_.biomeRow, atmo.biome_row);
-    glUniform1i(uW_.boneBase, 0);
-    glUniform1i(uW_.boneStride, SkeletalMobs::BONES_PER_MOB);
-    glUniform4f(uW_.beastPos, mobs.wendigo_pos().x - origin.origin_x, mobs.wendigo_pos().y, mobs.wendigo_pos().z - origin.origin_z, beast_shake);
+    const float fog_end = std::min(atmo.fog_end, 248.0f);
+    const float fog_start = std::min(atmo.fog_start, fog_end - 1.0f);
     float sp_arr[16]{};
     if (splashes) {
         for (int i = 0; i < 4; ++i) {
@@ -675,35 +661,8 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
             sp_arr[i * 4 + 3] = splashes[i].w;
         }
     }
-    glUniform4fv(uW_.splashes, 4, sp_arr);
     Vec4 sa = splash_age ? *splash_age : Vec4{0.25f, 0.25f, 0.25f, 0.25f};
-    glUniform4f(uW_.splashAge, sa.x, sa.y, sa.z, sa.w);
-    glUniform2f(uW_.windOffset, atmo.cloud_wind_offset.x, atmo.cloud_wind_offset.y);
-    // Finish haze before the first ridge so the clamped lighting grid cannot streak
-    // across distant terrain. Keep the same distance range on the cutout trees.
-    const float fog_end = std::min(atmo.fog_end, 248.0f);
-    const float fog_start = std::min(atmo.fog_start, fog_end - 1.0f);
-    glUniform4f(uW_.weatherVec, atmo.cloud_cover, atmo.wetness, fog_start, fog_end);
-    glUniform4f(uW_.coldSnap, cfg.stat_cold_snap, atmo.snow_accum, atmo.light_glare, cfg.frozen_river ? 1.0f : 0.0f);
-    glUniform1f(uW_.exposure, atmo.cpu_exposure);
-
-    for (int i = 0; i < 4; ++i) {
-        const auto& sp = c3d.cascade(i);
-        const auto& psp = c3d.prev_cascade(i);
-        glUniform4f(uW_.casc[i], sp.min_x - origin.origin_x, sp.min_z - origin.origin_z, sp.inv_span, sp.inv_span);
-        glUniform4f(uW_.cascPrev[i], psp.min_x - origin.origin_x, psp.min_z - origin.origin_z, psp.inv_span, c3d.blend_t(i));
-    }
-    glUniform4f(uW_.cascSlot,
-                static_cast<float>(c3d.cur_slot(0) * 4),
-                static_cast<float>(c3d.cur_slot(1) * 4),
-                static_cast<float>(c3d.cur_slot(2) * 4),
-                static_cast<float>(c3d.cur_slot(3) * 4));
-    glUniform4f(uW_.reflBounds,
-                pak.refl_min_x() - origin.origin_x, pak.refl_min_z() - origin.origin_z,
-                1.0f / PakAssetStore::REFL_SPAN, 1.0f / PakAssetStore::REFL_SPAN);
-
     int lc = static_cast<int>(std::min<size_t>(4, lights.size()));
-    glUniform1i(uW_.cellLightCount, lc);
     float lpos[16]{}, lcol[16]{};
     for (int i = 0; i < lc; ++i) {
         lpos[i * 4 + 0] = lights[i].wx - origin.origin_x; lpos[i * 4 + 1] = lights[i].wy;
@@ -712,9 +671,55 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
         lcol[i * 4 + 0] = lights[i].r; lcol[i * 4 + 1] = lights[i].g; lcol[i * 4 + 2] = lights[i].b;
         lcol[i * 4 + 3] = is_spot ? 2.0f : 1.0f;
     }
-    glUniform4fv(uW_.cellLightsPos, 4, lpos);
-    glUniform4fv(uW_.cellLightsCol, 4, lcol);
-    glUniform3f(uW_.flashDir, flash_dir.x, flash_dir.y, flash_dir.z);
+    auto upload_world_common = [&](GLuint prog, const WorldLocs& L) {
+        if (!prog) return;
+        glUseProgram(prog);
+        glUniformMatrix4fv(L.lightVP, 1, GL_FALSE, light_vp.m);
+        glUniform2f(L.originXZ, origin.origin_x, origin.origin_z);
+        glUniform2f(L.terrainSnap, snap_x, snap_z);
+        glUniform3f(L.heightClip, hclip.min_x(), hclip.min_z(), hclip.inv_span());
+        glUniform2f(L.lutPhase, origin.lut_phase.x, origin.lut_phase.y);
+        glUniform3f(L.sunDir, atmo.sun_dir.x, atmo.sun_dir.y, atmo.sun_dir.z);
+        glUniform3f(L.sunCol, atmo.sun_col.x, atmo.sun_col.y, atmo.sun_col.z);
+        glUniform3f(L.shSky, atmo.sh_sky.x, atmo.sh_sky.y, atmo.sh_sky.z);
+        glUniform3f(L.shGround, atmo.sh_ground.x, atmo.sh_ground.y, atmo.sh_ground.z);
+        glUniform3f(L.shBounce, atmo.sh_bounce.x, atmo.sh_bounce.y, atmo.sh_bounce.z);
+        glUniform3f(L.skyTopCol, atmo.sky_top.x, atmo.sky_top.y, atmo.sky_top.z);
+        glUniform3f(L.horizonCol, atmo.horizon_col.x, atmo.horizon_col.y, atmo.horizon_col.z);
+        glUniform1f(L.time, time_sec);
+        glUniform1f(L.windMul, wind_mul);
+        glUniform1f(L.moveSpd, cam_vel.w);
+        glUniform1i(L.biomeRow, atmo.biome_row);
+        glUniform1i(L.boneBase, 0);
+        glUniform1i(L.boneStride, SkeletalMobs::BONES_PER_MOB);
+        glUniform4f(L.beastPos, mobs.wendigo_pos().x - origin.origin_x, mobs.wendigo_pos().y, mobs.wendigo_pos().z - origin.origin_z, beast_shake);
+        glUniform4fv(L.splashes, 4, sp_arr);
+        glUniform4f(L.splashAge, sa.x, sa.y, sa.z, sa.w);
+        glUniform2f(L.windOffset, atmo.cloud_wind_offset.x, atmo.cloud_wind_offset.y);
+        glUniform4f(L.weatherVec, atmo.cloud_cover, atmo.wetness, fog_start, fog_end);
+        glUniform4f(L.coldSnap, cfg.stat_cold_snap, atmo.snow_accum, atmo.light_glare, cfg.frozen_river ? 1.0f : 0.0f);
+        glUniform1f(L.exposure, atmo.cpu_exposure);
+        for (int i = 0; i < 4; ++i) {
+            const auto& sp = c3d.cascade(i);
+            const auto& psp = c3d.prev_cascade(i);
+            glUniform4f(L.casc[i], sp.min_x - origin.origin_x, sp.min_z - origin.origin_z, sp.inv_span, sp.inv_span);
+            glUniform4f(L.cascPrev[i], psp.min_x - origin.origin_x, psp.min_z - origin.origin_z, psp.inv_span, c3d.blend_t(i));
+        }
+        glUniform4f(L.cascSlot,
+                    static_cast<float>(c3d.cur_slot(0) * 4),
+                    static_cast<float>(c3d.cur_slot(1) * 4),
+                    static_cast<float>(c3d.cur_slot(2) * 4),
+                    static_cast<float>(c3d.cur_slot(3) * 4));
+        glUniform4f(L.reflBounds,
+                    pak.refl_min_x() - origin.origin_x, pak.refl_min_z() - origin.origin_z,
+                    1.0f / PakAssetStore::REFL_SPAN, 1.0f / PakAssetStore::REFL_SPAN);
+        glUniform1i(L.cellLightCount, lc);
+        glUniform4fv(L.cellLightsPos, 4, lpos);
+        glUniform4fv(L.cellLightsCol, 4, lcol);
+        glUniform3f(L.flashDir, flash_dir.x, flash_dir.y, flash_dir.z);
+    };
+    upload_world_common(prog_terrain_, uT_);
+    upload_world_common(prog_world_, uW_);
 
     // Bind Fragment Taps (0..4) + Vertex Tables (5..8)
     glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D_ARRAY, pak.pbr_array());
@@ -814,14 +819,27 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
                 return test_aabb_frustum(mn, mx, fplanes);
             });
         };
+        if (prog_terrain_) {
+            glUseProgram(prog_terrain_);
+            glUniformMatrix4fv(uT_.viewProj, 1, GL_FALSE, pass_vp.m);
+            glUniform3f(uT_.camPos, pass_cam.x, pass_cam.y, pass_cam.z);
+            glUniform1f(uT_.pomOn, (!is_refl_pass && cfg.pom_enabled) ? 1.0f : 0.0f);
+            glUniform1f(uT_.simplePass, is_refl_pass ? 1.0f : 0.0f);
+            glUniform1f(uT_.passMode, 0.0f);
+        }
         draw_terrain(is_refl_pass ? 1 : 0, 1);
 
-        glUniform1f(uW_.passMode, 1.0f);
-        if (is_refl_pass) draw_inst(meshes_.lod1_crown, cull.lod1.size());
+        if (is_refl_pass) {
+            glUseProgram(prog_world_);
+            glUniform1f(uW_.passMode, 1.0f);
+            draw_inst(meshes_.lod1_crown, cull.lod1.size());
+        }
 
-        glUniform1f(uW_.passMode, 0.0f);
+        if (prog_terrain_) glUseProgram(prog_terrain_);
+        else { glUseProgram(prog_world_); glUniform1f(uW_.passMode, 0.0f); }
         draw_terrain(2, is_refl_pass ? 2 : 4);
 
+        glUseProgram(prog_world_);
         glUniform1f(uW_.passMode, 1.0f);
 
         glDisable(GL_CULL_FACE);

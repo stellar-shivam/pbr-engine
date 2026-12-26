@@ -1,0 +1,8 @@
+build/
+bin/
+obj/
+assets/**/*.glb
+assets/**/*.obj
+assets/**/*.png
+.git/
+third_party/

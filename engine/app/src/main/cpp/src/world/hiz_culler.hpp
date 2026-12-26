@@ -33,6 +33,7 @@ struct CullOutput {
     std::vector<GrassInstance>  grass_rel; // relative to sector origin
     uint32_t visible_cells = 0;
     uint32_t hiz_culled_cells = 0;
+    uint32_t crown_culled = 0;
     uint32_t total_tris = 0;
     bool deadband_hit = false;
 };

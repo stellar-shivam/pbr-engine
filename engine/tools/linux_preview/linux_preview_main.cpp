@@ -605,10 +605,10 @@ int main(int argc, char** argv) {
         if (fps_accum >= 0.4 && sdl.set_window_title) {
             char title[192]{};
             std::snprintf(title, sizeof(title),
-                          "Taiga GLES3 (Linux) | %.0f FPS (%.2fms) | %s%s | LOD:%d POM:%s | Draws=%u Tris=%u",
+                          "Taiga GLES3 (Linux) | %.0f FPS (%.2fms) | %s%s | LOD:%d POM:%s | Draws=%u Tris=%u Culled=%u",
                           fps_frames / fps_accum, work_accum_ms / fps_frames, sim.is_flying() ? "FLY" : "WALK",
                           sim.is_time_paused() ? " [PAUSED]" : "", sim.lod_level(),
-                          sim.is_pom_enabled() ? "ON" : "OFF", sim.last_draws(), sim.last_tris());
+                          sim.is_pom_enabled() ? "ON" : "OFF", sim.last_draws(), sim.last_tris(), sim.last_crown_culled());
             sdl.set_window_title(sdl.window, title);
             fps_accum = 0.0;
             work_accum_ms = 0.0;

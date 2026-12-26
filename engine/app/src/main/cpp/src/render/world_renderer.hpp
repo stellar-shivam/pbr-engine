@@ -88,6 +88,7 @@ public:
 
 private:
     GLuint prog_world_ = 0;
+    GLuint prog_terrain_ = 0;
     GLuint prog_cutout_ = 0;
     GLuint prog_depth_ = 0;
     GLuint prog_decal_ = 0;
@@ -135,7 +136,7 @@ private:
         GLint exposure = -1, casc[4]{-1, -1, -1, -1}, cascPrev[4]{-1, -1, -1, -1}, cascSlot = -1;
         GLint reflBounds = -1, reflVP = -1, reflPrevVP = -1, reflMix = -1, reflPlaneY = -1, reflFade = -1;
         GLint cellLightCount = -1, cellLightsPos = -1, cellLightsCol = -1, flashDir = -1, passMode = -1, pomOn = -1, simplePass = -1, lodScale = -1, coldSnap = -1, furShell = -1;
-    } uW_;
+    } uW_, uT_;
 
     struct CutoutLocs {
         GLint viewProj = -1, camPos = -1, originXZ = -1, sunDir = -1, sunCol = -1;

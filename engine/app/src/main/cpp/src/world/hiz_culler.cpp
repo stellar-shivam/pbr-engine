@@ -102,7 +102,7 @@ void HiZCuller::evaluate(const OriginState& origin, float yaw, float pitch, Vec3
     out.trunks_3d.clear(); out.trunks.clear(); out.lod0_cores.clear(); out.lod0_fringe_cutout.clear();
     out.lod1.clear(); out.lod2.clear(); out.rocks.clear(); out.camps.clear();
     out.waters.clear(); out.shadow_trees.clear(); out.shadow_rocks.clear(); out.grass_rel.clear();
-    out.visible_cells = 0; out.hiz_culled_cells = 0;
+    out.visible_cells = 0; out.hiz_culled_cells = 0; out.crown_culled = 0;
 
     struct DistGrass { float d2; GrassInstance g; };
     std::vector<DistGrass> near_grass;
@@ -226,9 +226,30 @@ void HiZCuller::evaluate(const OriginState& origin, float yaw, float pitch, Vec3
     size_t lod1_limit = (li == 0) ? ((cap <= 56000u) ? 58u : 68u) : (li == 1 ? 110u : 160u);
     size_t max_lod1 = std::min<size_t>(lod1_all.size(), lod1_limit);
     size_t demote_lod1_start = max_lod1;
+
+    // Fine-grained 128x16 (~2.8 deg) angular overdraw cap: only cull distant lod2 (>55m)
+    // when 4+ closer crowns stack along the exact same narrow sightline.
+    uint8_t crown_bins[128 * 16]{};
+    auto bin_idx = [&](const RenderInstItem& it) -> int {
+        float dx = it.rx - origin.rel_pos.x;
+        float dz = it.rz - origin.rel_pos.z;
+        float dy = (it.y + it.height * 0.6f) - origin.rel_pos.y;
+        float d = std::max(it.dist, 1.0f);
+        float az = std::atan2(dz, dx) + 3.14159265f; // 0 .. 2pi
+        int ab = std::clamp(static_cast<int>(az * (128.0f / 6.2831853f)), 0, 127);
+        int eb = std::clamp(static_cast<int>(((dy / d) + 0.50f) * 16.0f), 0, 15);
+        return eb * 128 + ab;
+    };
+    for (const auto& it : out.lod0_fringe_cutout) {
+        int b = bin_idx(it);
+        if (crown_bins[b] < 250) crown_bins[b]++;
+    }
+
     for (size_t i = 0; i < max_lod1; ++i) {
         const auto& it = lod1_all[i];
         if (left < 112) { demote_lod1_start = i; break; }
+        int b = bin_idx(it);
+        if (crown_bins[b] < 250) crown_bins[b]++;
         left -= 112; // 104 crown + 8 trunk
         out.lod1.push_back(it);
         out.trunks.push_back(it);
@@ -239,8 +260,17 @@ void HiZCuller::evaluate(const OriginState& origin, float yaw, float pitch, Vec3
     }
     std::sort(out.lod2.begin(), out.lod2.end(), cmp_d);
 
+    std::vector<RenderInstItem> kept_lod2;
+    kept_lod2.reserve(std::min<size_t>(out.lod2.size(), 280u));
+    for (const auto& it : out.lod2) {
+        int b = bin_idx(it);
+        if (it.dist > 55.0f && crown_bins[b] >= 4) { out.crown_culled++; continue; }
+        if (crown_bins[b] < 250) crown_bins[b]++;
+        kept_lod2.push_back(it);
+        if (kept_lod2.size() >= 280u) break;
+    }
+    out.lod2.swap(kept_lod2);
     left += reserved_lod2_tris;
-    if (out.lod2.size() > 280u) out.lod2.resize(280u);
     trim(out.lod2, 36u);
 
     // Inject active falling chopped trees smoothly into hero pools (including shadow casters!)

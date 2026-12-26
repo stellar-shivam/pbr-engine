@@ -75,6 +75,7 @@ public:
     int32_t lod_level() const { return settings_.lod_level; }
     uint32_t last_draws() const { return renderer_.last_draws(); }
     uint32_t last_tris() const { return cull_out_.total_tris + renderer_.village_tris(); }
+    uint32_t last_crown_culled() const { return cull_out_.crown_culled; }
     uint32_t frame_idx() const { return frame_idx_; }
     uint32_t visible_cells() const { return cull_out_.visible_cells; }
     size_t camp_count() const { return cull_out_.camps.size(); }

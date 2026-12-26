@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "sculta": {
+      "commit": "6b63c235f32a2a57ebeb0b914f04cd6b4e669208",
+      "computedHash": "98f5069925e52e2e589878358fdc80f07455f40e6bbd43df9665ba8a6516f9c6",
+      "skillPath": "skills/sculta/SKILL.md",
+      "source": "wrong-nebula/sculta",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

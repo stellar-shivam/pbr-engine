@@ -358,6 +358,7 @@ void main() {
             worldPos = a_inst.xyz + vec3(lp.x * c - lp.z * s, lp.y, lp.x * s + lp.z * c);
             worldNorm = normalize(vec3(ln.x * c - ln.z * s, ln.y, ln.x * s + ln.z * c));
             baseCol = fetchBiome(4);
+            farOut = length(u_camPos - worldPos);
         } else if (matId > 16.5) {
             // 0-19.5m Real 3D Tapered Fluted Bark Trunk + Root Buttresses + Branches + Fall Tilt
             // Keep the trunk, limb roots and sprays on the same animated axis.
@@ -1113,6 +1114,226 @@ void main() {
 }
 )";
 
+// Dedicated Lightweight Terrain Fragment Shader (Zero Water/Fur/Creature/Bark Register Bloat!)
+inline constexpr const char* kFS_Terrain = R"(#version 300 es
+precision mediump float;
+
+in mediump vec4 v_norm_ao;
+in mediump vec4 v_col_rough;
+in highp   vec4 v_uv_mat;
+in mediump vec4 v_fog_sh;
+in highp   vec4 v_world_tile;
+
+uniform highp vec3 u_camPos;
+uniform highp vec2 u_originXZ;
+uniform mediump vec3 u_sunDir;
+uniform mediump vec3 u_sunCol;
+uniform mediump vec3 u_shSky;
+uniform mediump vec3 u_shGround;
+uniform mediump vec3 u_shBounce;
+uniform highp mat4 u_lightVP;
+uniform highp vec4 u_casc0;
+uniform mediump vec4 u_cascSlot;
+uniform highp vec4 u_cellLightsPos[4];
+uniform mediump vec4 u_cellLightsCol[4];
+uniform int u_cellLightCount;
+uniform mediump vec3 u_flashDir;
+uniform mediump vec4 u_weatherVec;
+uniform mediump vec4 u_coldSnap;
+uniform mediump float u_exposure;
+uniform mediump float u_pomOn;
+uniform mediump float u_simplePass;
+
+uniform mediump sampler2DArray u_pbrArray;
+uniform mediump sampler2DArray u_casc3d;
+uniform mediump sampler2DShadow u_heroShadow;
+
+layout(location = 0) out mediump vec4 fragColor;
+
+void main() {
+    highp vec3 camDelta = u_camPos - v_world_tile.xyz;
+    highp float invD = inversesqrt(max(dot(camDelta, camDelta), 0.0001));
+    mediump vec3 V = camDelta * invD;
+    mediump float pixDist = dot(camDelta, V);
+
+    mediump float weight = abs(v_uv_mat.w);
+    mediump float wetSign = step(0.0, -v_uv_mat.w);
+    mediump float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    mediump vec3 Nm = normalize(v_norm_ao.xyz);
+
+    highp vec2 r = (v_world_tile.xz - u_casc0.xy) * u_casc0.zw;
+    mediump float edge = max(abs(r.x - 0.5), abs(r.y - 0.5));
+    mediump vec4 wmap = vec4(v_uv_mat.xy, v_col_rough.a, v_world_tile.w);
+    if (edge < 0.28) {
+        mediump vec4 fine = textureLod(u_casc3d, vec3(r * 0.5, u_cascSlot.x), 0.0);
+        wmap = mix(fine, wmap, smoothstep(0.08, 0.28, edge));
+    }
+
+    mediump vec4 pbr = vec4(0.5, 0.2, 0.5, 0.5);
+    mediump float heroVis = 1.0;
+    mediump float heroMask = 0.0;
+    mediump float reliefVis = 1.0;
+    highp vec2 pUV = mat2(0.62, 0.24, -0.24, 0.62) * (v_world_tile.xz + u_originXZ);
+
+    if (u_simplePass <= 0.5) {
+        pbr = texture(u_pbrArray, vec3(pUV, 3.0));
+        if (pixDist < 34.0) {
+            if (u_pomOn > 0.5) {
+                mediump float relief = 1.0 - smoothstep(6.0, 12.0, pixDist);
+                pbr.ba = clamp((pbr.ba - 0.5) * (1.0 + 0.35 * relief) + 0.5, 0.0, 1.0);
+                reliefVis -= relief * max(0.5 - pbr.r, 0.0) * 0.56;
+            }
+            highp vec4 sc = u_lightVP * vec4(v_world_tile.xyz, 1.0);
+            highp vec3 sp = sc.xyz / sc.w * 0.5 + 0.5;
+            sp.z -= 0.00008 + 0.00018 * (1.0 - abs(dot(Nm, u_sunDir)));
+            mediump float shRaw = (sp.x > 0.01 && sp.x < 0.99 && sp.y > 0.01 && sp.y < 0.99 && sp.z < 0.99)
+                ? texture(u_heroShadow, sp) : 1.0;
+            mediump float edgeW = smoothstep(0.01, 0.08, min(min(sp.x, 1.0 - sp.x), min(sp.y, 1.0 - sp.y))) * (1.0 - smoothstep(26.0, 34.0, pixDist));
+            heroVis = mix(1.0, shRaw, 0.88);
+            heroMask = edgeW;
+        }
+    }
+
+    mediump vec3 N = Nm;
+    if (u_simplePass <= 0.5 && pixDist <= 52.0) {
+        mediump vec3 Ts = normalize(abs(Nm.y) > 0.7 ? cross(Nm, vec3(0,0,1)) : cross(vec3(0,1,0), Nm));
+        mediump vec3 Bs = cross(Nm, Ts);
+        mediump vec2 nxy = (pbr.ba * 2.0 - 1.0) * 0.37;
+        N = normalize(Nm + Ts * nxy.x + Bs * nxy.y);
+    }
+
+    highp vec2 gXZ = v_world_tile.xz + u_originXZ;
+    mediump vec3 albedo = v_col_rough.rgb * mix(vec3(0.77, 0.84, 0.94), vec3(1.10, 1.09, 1.06), pbr.r);
+    mediump float scree = clamp((0.80 - Nm.y) * 4.5, 0.0, 0.76) * (0.45 + 0.55 * pbr.r);
+    albedo = mix(albedo, vec3(0.24, 0.22, 0.28), scree * (1.0 - wetSign * 0.5));
+
+    mediump float dPath = float(gXZ.x - v_fog_sh.w);
+    bool crossLane = false;
+    if (gXZ.y < -36.0 && abs(gXZ.x - 4.0) < 34.0) {
+        mediump float lane = float(gXZ.y + (gXZ.y < -89.0 ? 103.0 : 75.0));
+        crossLane = abs(lane) < abs(dPath);
+        if (crossLane) dPath = lane;
+    }
+    if (abs(dPath) < 2.35 && pixDist < 74.0 && wetSign < 0.5 && gXZ.y > -113.0) {
+        mediump float fade = smoothstep(0.80, 0.94, Nm.y) * (1.0 - smoothstep(34.0, 74.0, pixDist));
+        mediump float x = abs(dPath) + (pbr.r - 0.5) * 0.54;
+        if (gXZ.y < -5.0) {
+            mediump float worn = (1.0 - smoothstep(0.86, 1.83, x)) * fade;
+            albedo *= mix(vec3(1.0), vec3(0.63, 0.55, 0.49) + pbr.r * 0.24, worn);
+            x *= 0.72;
+        }
+        mediump float rut = x - (gXZ.y < -5.0 ? 0.53 : 0.16);
+        mediump float packedSnow = max(0.0, 1.0 - 10.0 * rut * rut);
+        mediump float bank = max(0.0, 1.0 - 4.0 * (x - 0.88) * (x - 0.88));
+        mediump float slope = (x - 0.88) * bank * 1.25 - rut * packedSnow * min(x * 9.0, 1.35);
+        albedo *= 1.0 + fade * (0.12 * bank - 0.40 * packedSnow);
+        mediump float tilt = sign(dPath) * slope * fade;
+        N = normalize(N + (crossLane ? vec3(0,0,tilt) : vec3(tilt,0,0)));
+    }
+
+    mediump float wetAmount = wetSign * u_weatherVec.y;
+    albedo *= mix(1.0, 0.62, wetAmount);
+    mediump float specBlend = (u_simplePass < 0.5) ? (1.0 - smoothstep(20.0, 34.0, pixDist)) : 0.0;
+
+    mediump vec3 H = normalize(V + u_sunDir);
+    mediump float ndl = max(dot(N, u_sunDir), 0.0), ndv = max(dot(N, V), 0.001), ndh = max(dot(N, H), 0.0), vdh = max(dot(V, H), 0.0);
+    mediump float cavAO = clamp(0.75 + 0.25 * pbr.r, 0.72, 1.0);
+    mediump float crispSun = smoothstep(0.06, 0.94, float(wmap.a));
+    mediump float canopyAO = mix(0.16, 1.0, float(wmap.b));
+    mediump float totalAO = v_norm_ao.w * cavAO * canopyAO;
+    mediump float baseShadow = mix(crispSun, heroVis, heroMask);
+    mediump float sunVis = baseShadow * reliefVis * clamp(2.0 * ndl + cavAO - 1.0, 0.0, 1.0);
+
+    mediump float isNight = clamp(1.0 - (u_shSky.r + u_shSky.g + u_shSky.b) * 1.15, 0.0, 1.0);
+    mediump float nightCanopy = mix(1.0, 0.28 + 0.72 * crispSun, isNight * 0.75);
+    mediump vec3 skyGI = mix(u_shGround, u_shSky, clamp(N.y * 0.5 + 0.5, 0.0, 1.0)) * (totalAO * nightCanopy);
+    mediump float groundBounceW = clamp(0.68 - 0.34 * N.y, 0.28, 1.0);
+    mediump vec3 bounceCol = vec3(wmap.r, wmap.g, mix(wmap.r, wmap.g, 0.52) * mix(0.95, 1.30, clamp(u_shSky.b / max(0.04, u_shSky.r + u_shSky.g), 0.0, 1.0)) + u_shSky.b * 0.10 * float(wmap.b));
+    mediump vec3 bounceGI = bounceCol * (0.58 * groundBounceW * totalAO);
+    mediump float omndl = 1.0 - ndl;
+    mediump vec3 snowSSS = skyGI * vec3(0.15, 0.21, 0.27) * (omndl * omndl * specBlend);
+
+    mediump vec3 directDiff = vec3(0.0);
+    mediump vec3 directSpec = vec3(0.0);
+    mediump vec3 giSpec = vec3(0.0);
+    mediump vec3 giDiff = albedo * (skyGI + snowSSS + bounceGI);
+    mediump vec3 localGlow = vec3(0.0);
+
+    if (specBlend > 0.01) {
+        mediump vec3 F = vec3(0.04);
+        if (wetAmount < 0.1) {
+            mediump float h2 = ndh * ndh;
+            mediump float h8 = h2 * h2; h8 *= h8;
+            directSpec = u_sunCol * (0.026 * h8 * sunVis * specBlend);
+        } else {
+            mediump float matRough = mix(0.55, pbr.g, 0.60);
+            mediump float rough = clamp(sqrt(matRough * matRough * mix(1.0, 0.14, wetAmount)), 0.09, 0.96);
+            mediump float omv = 1.0 - vdh, omv2 = omv * omv;
+            F = F + (vec3(1.0) - F) * (omv2 * omv2 * omv);
+            mediump float a = rough * rough, a2 = max(a * a, 0.004);
+            highp float denom_hi = (float(ndh) * float(ndh)) * (float(a2) - 1.0) + 1.0;
+            mediump float D = a2 / float(max(3.14159 * denom_hi * denom_hi, 0.0005));
+            mediump float Vis = 1.0 / (4.0 * max(ndl, ndv) + 0.001);
+            directSpec = u_sunCol * (D * Vis * sunVis * ndl) * F * specBlend;
+            mediump vec3 R = mix(reflect(-V, N), N, a);
+            mediump float up = clamp(R.y, -0.2, 1.0);
+            mediump vec3 envSky = mix(u_shBounce * 1.15, u_shSky * 1.55, smoothstep(-0.15, 0.55, up))
+                                + u_sunCol * (pow(max(dot(R, u_sunDir), 0.0), 2.0) * mix(0.65, 0.06, a2));
+            giSpec = envSky * (totalAO * nightCanopy) * F * (1.0 - rough * 0.35) * specBlend;
+        }
+        if (pixDist < 20.0) {
+            highp vec2 spXZ = (v_world_tile.xz + u_originXZ) * 58.0;
+            highp vec2 cell = fract(floor(spXZ) * vec2(0.1031, 0.11369));
+            mediump vec2 delta = fract(spXZ) - 0.5;
+            mediump float spark = fract(52.9829 * fract(dot(cell, vec2(7.13, 3.71))));
+            mediump float glint = smoothstep(0.968, 1.0, spark) * max(0.0, 1.0 - dot(delta, delta) * 19.0);
+            directSpec += u_sunCol * (glint * 0.38 * ndh * ndh * sunVis * (1.0 - pixDist * 0.05));
+        }
+        mediump vec3 kD = mix(vec3(0.305), (vec3(1.0) - F) * 0.31831, specBlend);
+        directDiff = albedo * kD * u_sunCol * (ndl * sunVis);
+
+        for (int i = 0; i < 4; ++i) {
+            if (i >= u_cellLightCount) break;
+            highp vec3 lp_hi = u_cellLightsPos[i].xyz - v_world_tile.xyz;
+            highp float nr2 = dot(lp_hi, lp_hi) * u_cellLightsPos[i].w;
+            if (nr2 < 1.0) {
+                mediump float att = 1.0 - float(nr2);
+                mediump vec3 ldir = normalize(vec3(lp_hi));
+                mediump float spotW = 1.0;
+                if (u_cellLightsCol[i].a > 1.5) {
+                    mediump float cone = dot(-ldir, u_flashDir);
+                    spotW = (smoothstep(0.76, 0.95, cone) * 1.15 + smoothstep(0.94, 0.992, cone) * 0.45) * max(1.0, u_coldSnap.z);
+                }
+                localGlow += (albedo * 0.31831 + 0.10 * F * specBlend) * u_cellLightsCol[i].rgb * (att * att * spotW * max(dot(N, ldir), 0.0) * mix(0.28, 1.0, totalAO));
+            }
+        }
+    } else {
+        directDiff = albedo * 0.305 * u_sunCol * (ndl * sunVis);
+    }
+
+    mediump vec3 col = (directDiff + directSpec + giDiff + giSpec + localGlow) * u_exposure;
+    mediump float fDist = smoothstep(u_weatherVec.z, u_weatherVec.w, pixDist);
+    mediump float nearMist = clamp(pixDist * 0.021 - 0.18, 0.0, 1.0) * clamp(0.42 - float(v_world_tile.y) * 0.023, 0.10, 0.42);
+    if (u_weatherVec.z < 4.0) {
+        mediump vec3 air = u_shSky * 0.72 + vec3(0.012, 0.020, 0.033);
+        if (u_cellLightCount > 0 && u_simplePass < 0.5) {
+            highp vec3 toFire = u_cellLightsPos[0].xyz - u_camPos;
+            mediump float along = clamp(-dot(toFire, V), 0.0, pixDist);
+            highp vec3 offset = toFire + V * along;
+            mediump float scatter = max(0.0, 1.0 - 0.36 * dot(offset, offset));
+            col += u_cellLightsCol[0].rgb * (scatter * (0.024 + 0.054 * scatter) * u_exposure);
+        }
+        col = mix(col, air * u_exposure, mix(nearMist, 1.0, fDist));
+    } else {
+        col = mix(col, v_fog_sh.rgb * u_exposure, mix(nearMist, 1.0, fDist));
+    }
+    col *= 0.78;
+    col = (col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14);
+    col = sqrt(max(col, 0.0));
+    fragColor = vec4(max(col + (ign - 0.5) * 0.0055, 0.0), 1.0);
+}
+)";
+
 // Near-Only (0-14m) HSR-Safe Alpha-Discard Scots-Pine Twig Fringe Shader (Strictly 3 Taps!)
 inline constexpr const char* kFS_CutoutTwig = R"(#version 300 es
 precision mediump float;
@@ -1140,7 +1361,7 @@ layout(location = 0) out mediump vec4 fragColor;
 
 void main() {
     mediump vec4 tw = texture(u_twigCutoutTex, v_uv_mat.xy);
-    mediump float dist = length(u_camPos - v_world_tile.xyz);
+    mediump float dist = v_fog_sh.w;
     mediump float cutoff = mix(0.48, 0.29, smoothstep(6.0, 24.0 * u_lodScale, dist));
     // Only the distant trunk has the low weight tag. Its bark is solid.
     if (abs(v_uv_mat.z - 8.0) < 0.5 && v_uv_mat.w < 0.10)
