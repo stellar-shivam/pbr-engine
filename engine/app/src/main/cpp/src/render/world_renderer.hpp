@@ -86,9 +86,25 @@ struct EngineSettings {
     float leaf_snow = 0.479f;
     float leaf_bright = 2.200f;
     float leaf_wrap = 1.000f;
+    float gun_x = 0.200f;
+    float gun_y = -0.145f;
+    float gun_z = 0.470f;
+    float gun_scale = 1.000f;
+    float gun_yaw_deg = 5.16f;
+    float gun_pitch_deg = 0.00f;
+    float gun_roll_deg = 0.00f;
+    float gun_bob = 1.000f;
+    bool tree_trunk_on = true;
+    bool tree_sdf_on = true;
+    bool tree_core_on = true;
+    bool tree_twig_on = true;
+    bool tree_lod1_on = true;
+    bool tree_lod2_on = true;
+    bool tree_shadow_on = true;
+    float tree_lod_mul = 1.0f;
     float lod_scale() const {
         static constexpr float kLod[3] = {1.0f, 1.55f, 2.25f};
-        return kLod[lod_level < 0 ? 0 : (lod_level > 2 ? 2 : lod_level)];
+        return kLod[lod_level < 0 ? 0 : (lod_level > 2 ? 2 : lod_level)] * tree_lod_mul;
     }
     float blur_strength() const {
         static constexpr float kBlur[4] = {0.0f, 0.45f, 0.85f, 1.35f};
@@ -178,6 +194,7 @@ private:
         GLint stickTuning0 = -1, stickTuning1 = -1;
         GLint aoTuning0 = -1, aoTuning1 = -1;
         GLint windTuning0 = -1, windTuning1 = -1;
+        GLint vmModel = -1;
     } uW_, uT_;
 
     struct CutoutLocs {

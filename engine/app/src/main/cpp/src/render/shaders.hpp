@@ -14,6 +14,7 @@ layout(location = 4) in vec4 a_inst;        // [relX, worldY, relZ, dataRamSlot 
 
 uniform mat4 u_viewProj;
 uniform mat4 u_lightVP;
+uniform mat4 u_vmModel;
 uniform highp vec4 u_casc0, u_casc1, u_casc2, u_casc3;
 uniform highp vec4 u_cascPrev0, u_cascPrev1, u_cascPrev2, u_cascPrev3;
 uniform mediump vec4 u_cascSlot;
@@ -202,6 +203,17 @@ void main() {
         sssWet = inBasin > 0.5 ? -basinDepth : slopeSnow;
         vAO = 0.92; vRough = 0.55;
         baseCol = fetchBiome(3);
+    } else if (u_passMode > 6.5) {
+        // First-person viewmodel in world space (real sky/sun/forest IBL reflections & campfire glow!)
+        worldPos = (u_vmModel * vec4(a_pos_ao.xyz, 1.0)).xyz;
+        worldNorm = normalize((u_vmModel * vec4(a_norm_rough.xyz, 0.0)).xyz);
+        aboveGround = 1.65;
+        if (matId > 10.5 && matId < 11.5) {
+            baseCol = (sssWet > 0.5) ? vec3(0.96, 0.74, 0.28)
+                    : ((sssWet < -0.1) ? vec3(0.04, 0.04, 0.05) : vec3(0.36, 0.40, 0.46));
+        } else {
+            baseCol = vec3(0.40, 0.19, 0.09);
+        }
     } else if (u_passMode > 5.5) {
         // Zero-Skinning 108-Animal VAT GPU Instancing (u_boneTex swapped to 256x64 RGBA16F VAT!)
         int code = int(a_inst.w + 0.5);
@@ -640,8 +652,13 @@ void main() {
         } else if (weight > 0.32 && weight < 0.40) {
             mediump vec2 uv = abs(v_uv_mat.xy);
             mediump float frame = smoothstep(0.68, 0.82, max(uv.x, uv.y)) * (1.0 - smoothstep(42.0, 95.0, pixDist));
-            glassRGB = mix(vec3(1.6, 0.63, 0.105) * (1.25 - dot(uv, uv) * 0.5),
-                         vec3(0.075, 0.052, 0.038), frame) * 1.35;
+            // Zero-cost animated torch/lantern flame flicker (dancing yellow-white core + warm orange lick)
+            mediump float phase = float(v_world_tile.x) * 3.7 + float(v_world_tile.z) * 5.3;
+            mediump float flick = 0.86 + 0.14 * sin(u_time * 11.5 + phase) + 0.08 * sin(u_time * 23.0 + phase * 1.9);
+            mediump float sway = sin(u_time * 9.0 + phase) * 0.10 * (v_uv_mat.y + 0.5);
+            mediump float core = clamp(1.0 - length(vec2(v_uv_mat.x - sway, v_uv_mat.y + 0.12) * vec2(1.4, 1.0)), 0.0, 1.0);
+            mediump vec3 fireRGB = mix(vec3(1.55, 0.52, 0.08), vec3(2.85, 1.85, 0.55), core * core) * flick;
+            glassRGB = mix(fireRGB, vec3(0.075, 0.052, 0.038), frame) * 1.32;
         } else {
             glassRGB = vec3(2.85, 0.96, 0.16) * (0.85 + 0.15 * sin(u_time * 9.0 + float(v_world_tile.x) * 5.0));
         }

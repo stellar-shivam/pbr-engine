@@ -392,6 +392,22 @@ void GameSimulation::step_and_render(float dt_sec, const PlayerInput& input, GlC
     settings_.leaf_snow = feel_.leaf_snow;
     settings_.leaf_bright = feel_.leaf_bright;
     settings_.leaf_wrap = feel_.leaf_wrap;
+    settings_.gun_x = feel_.gun_x;
+    settings_.gun_y = feel_.gun_y;
+    settings_.gun_z = feel_.gun_z;
+    settings_.gun_scale = feel_.gun_scale;
+    settings_.gun_yaw_deg = feel_.gun_yaw_deg;
+    settings_.gun_pitch_deg = feel_.gun_pitch_deg;
+    settings_.gun_roll_deg = feel_.gun_roll_deg;
+    settings_.gun_bob = feel_.gun_bob;
+    settings_.tree_trunk_on = (feel_.tree_trunk_on >= 0.5f);
+    settings_.tree_sdf_on = (feel_.tree_sdf_on >= 0.5f);
+    settings_.tree_core_on = (feel_.tree_core_on >= 0.5f);
+    settings_.tree_twig_on = (feel_.tree_twig_on >= 0.5f);
+    settings_.tree_lod1_on = (feel_.tree_lod1_on >= 0.5f);
+    settings_.tree_lod2_on = (feel_.tree_lod2_on >= 0.5f);
+    settings_.tree_shadow_on = (feel_.tree_shadow_on >= 0.5f);
+    settings_.tree_lod_mul = feel_.tree_lod_mul;
     settings_.biome_row = biome_row_;
 
     float vx_pre = static_cast<float>(origin_.world_x - prev_wx_) / std::max(0.004f, dt_sec);
@@ -484,6 +500,22 @@ void GameSimulation::step_and_render(float dt_sec, const PlayerInput& input, GlC
     settings_.leaf_snow = feel_.leaf_snow;
     settings_.leaf_bright = feel_.leaf_bright;
     settings_.leaf_wrap = feel_.leaf_wrap;
+    settings_.gun_x = feel_.gun_x;
+    settings_.gun_y = feel_.gun_y;
+    settings_.gun_z = feel_.gun_z;
+    settings_.gun_scale = feel_.gun_scale;
+    settings_.gun_yaw_deg = feel_.gun_yaw_deg;
+    settings_.gun_pitch_deg = feel_.gun_pitch_deg;
+    settings_.gun_roll_deg = feel_.gun_roll_deg;
+    settings_.gun_bob = feel_.gun_bob;
+    settings_.tree_trunk_on = (feel_.tree_trunk_on >= 0.5f);
+    settings_.tree_sdf_on = (feel_.tree_sdf_on >= 0.5f);
+    settings_.tree_core_on = (feel_.tree_core_on >= 0.5f);
+    settings_.tree_twig_on = (feel_.tree_twig_on >= 0.5f);
+    settings_.tree_lod1_on = (feel_.tree_lod1_on >= 0.5f);
+    settings_.tree_lod2_on = (feel_.tree_lod2_on >= 0.5f);
+    settings_.tree_shadow_on = (feel_.tree_shadow_on >= 0.5f);
+    settings_.tree_lod_mul = feel_.tree_lod_mul;
     settings_.biome_row = biome_row_;
 
     Vec3 flash_dir = {fx * cp, sp, fz * cp};

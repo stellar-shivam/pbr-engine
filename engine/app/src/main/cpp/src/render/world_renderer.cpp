@@ -141,13 +141,13 @@ void WorldRenderer::destroy_refl_fbo() {
 }
 
 bool WorldRenderer::init(GlContext& gl_ctx, AAssetManager* asset_mgr) {
-    prog_world_   = gl_ctx.compile_or_load_program("world_v99", shaders::kVS_World, shaders::kFS_World);
-    prog_terrain_ = gl_ctx.compile_or_load_program("terrain_v8", shaders::kVS_World, shaders::kFS_Terrain);
-    prog_cutout_  = gl_ctx.compile_or_load_program("cutout_v52", shaders::kVS_World, shaders::kFS_CutoutTwig);
+    prog_world_   = gl_ctx.compile_or_load_program("world_v101", shaders::kVS_World, shaders::kFS_World);
+    prog_terrain_ = gl_ctx.compile_or_load_program("terrain_v9", shaders::kVS_World, shaders::kFS_Terrain);
+    prog_cutout_  = gl_ctx.compile_or_load_program("cutout_v53", shaders::kVS_World, shaders::kFS_CutoutTwig);
     prog_depth_   = gl_ctx.compile_or_load_program("depth_v6", shaders::kVS_DepthHero, shaders::kFS_DepthEmpty);
     prog_decal_   = gl_ctx.compile_or_load_program("decal_v12", shaders::kVS_ContactDecal, shaders::kFS_ContactDecal);
     prog_sky_     = gl_ctx.compile_or_load_program("sky_v12", shaders::kVS_Fullscreen, shaders::kFS_SkyClouds);
-    prog_weather_ = gl_ctx.compile_or_load_program("weather_v9", shaders::kVS_Weather, shaders::kFS_Weather);
+    prog_weather_ = gl_ctx.compile_or_load_program("weather_v11", shaders::kVS_Weather, shaders::kFS_Weather);
     prog_shafts_  = gl_ctx.compile_or_load_program("shafts_v5", shaders::kVS_SunShafts, shaders::kFS_SunShafts);
     prog_post_    = gl_ctx.compile_or_load_program("post_v5", shaders::kVS_Fullscreen, shaders::kFS_PostMotion);
     prog_hud_     = gl_ctx.compile_or_load_program("hud_v8", shaders::kVS_Hud, shaders::kFS_Hud);
@@ -217,6 +217,7 @@ bool WorldRenderer::init(GlContext& gl_ctx, AAssetManager* asset_mgr) {
         L.aoTuning1      = glGetUniformLocation(prog, "u_aoTuning1");
         L.windTuning0    = glGetUniformLocation(prog, "u_windTuning0");
         L.windTuning1    = glGetUniformLocation(prog, "u_windTuning1");
+        L.vmModel        = glGetUniformLocation(prog, "u_vmModel");
         glUniform1i(glGetUniformLocation(prog, "u_pbrArray"), 0);
         glUniform1i(glGetUniformLocation(prog, "u_casc3d"), 1);
         glUniform1i(glGetUniformLocation(prog, "u_noiseLut"), 2);
@@ -596,7 +597,7 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
 
     glEnable(GL_CULL_FACE); glCullFace(GL_BACK);
     glUniform1f(uD_.isMob, 0.0f);
-    if (!cull.shadow_trees.empty()) {
+    if (cfg.tree_shadow_on && !cull.shadow_trees.empty()) {
         glDisable(GL_CULL_FACE); // shadow sprays are two-sided
         glBindVertexArray(meshes_.shadow_core_vao);
         glDrawElementsInstanced(GL_TRIANGLES, meshes_.shadow_tree.index_count, GL_UNSIGNED_SHORT, nullptr,
@@ -772,7 +773,7 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
         // Front-to-back opaque ordering + hardware backface culling on verified CCW closed geometry for Mali Early-Z!
         glEnable(GL_CULL_FACE); glCullFace(GL_BACK);
         glUniform1f(uW_.passMode, 1.0f);
-        if (!is_refl_pass) draw_inst(meshes_.lod0_trunk_3d, cull.trunks_3d.size());
+        if (!is_refl_pass && cfg.tree_trunk_on) draw_inst(meshes_.lod0_trunk_3d, cull.trunks_3d.size());
         if (!is_refl_pass) draw_inst(meshes_.camp_bevel, cull.camps.size());
         if (!is_refl_pass) draw_inst(meshes_.rock_voronoi, cull.rocks.size());
         Vec4 fplanes[6]; extract_frustum_planes(pass_vp, fplanes);
@@ -806,7 +807,7 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
         if (!is_refl_pass && dynamic_marker_cnt_ > 0) draw_inst(meshes_.marker_mesh, dynamic_marker_cnt_);
         if (!is_refl_pass && dynamic_carcass_cnt_ > 0) draw_inst(meshes_.carcass_mesh, dynamic_carcass_cnt_);
         if (!is_refl_pass && dynamic_mate_cnt_ > 0) draw_inst(meshes_.survivor_mesh, dynamic_mate_cnt_);
-        draw_inst(meshes_.lod0_core, cull.lod0_cores.size());
+        if (cfg.tree_core_on) draw_inst(meshes_.lod0_core, cull.lod0_cores.size());
 
         glUniform1f(uW_.passMode, 0.0f);
         // Consecutive visible ranges share one draw. Never bridge a culled gap.
@@ -851,7 +852,7 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
         if (is_refl_pass) {
             glUseProgram(prog_world_);
             glUniform1f(uW_.passMode, 1.0f);
-            draw_inst(meshes_.lod1_crown, cull.lod1.size());
+            if (cfg.tree_lod1_on) draw_inst(meshes_.lod1_crown, cull.lod1.size());
         }
 
         if (prog_terrain_) glUseProgram(prog_terrain_);
@@ -862,7 +863,7 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
         glUniform1f(uW_.passMode, 1.0f);
 
         glDisable(GL_CULL_FACE);
-        draw_inst(meshes_.trunk_sdf, cull.trunks.size());
+        if (cfg.tree_sdf_on) draw_inst(meshes_.trunk_sdf, cull.trunks.size());
 
         glEnable(GL_CULL_FACE); glCullFace(GL_BACK);
         if (!is_refl_pass && !mobs.mobs().empty()) {
@@ -1156,9 +1157,9 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
         glUniform4f(uC_.leafTuning1, cfg.leaf_bright, cfg.leaf_wrap, 0.0f, 0.0f);
         glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, pak.twig_cutout());
         glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D_ARRAY, c3d.texture());
-        draw_inst(meshes_.lod0_twig_card, cull.lod0_fringe_cutout.size());
-        draw_inst(meshes_.lod1_crown, cull.lod1.size());
-        draw_inst(meshes_.lod2_spire, cull.lod2.size());
+        if (cfg.tree_twig_on) draw_inst(meshes_.lod0_twig_card, cull.lod0_fringe_cutout.size());
+        if (cfg.tree_lod1_on) draw_inst(meshes_.lod1_crown, cull.lod1.size());
+        if (cfg.tree_lod2_on) draw_inst(meshes_.lod2_spire, cull.lod2.size());
     }
 
     // -------------------------------------------------------------------------
@@ -1318,6 +1319,65 @@ void WorldRenderer::render_frame(int32_t view_w, int32_t view_h, float yaw, floa
         glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D_ARRAY, c3d.texture());
         glBindVertexArray(empty_vao_); glDrawArrays(GL_TRIANGLES, 0, quad_cnt * 6); draws++;
         glDisable(GL_BLEND);
+    }
+
+    // -------------------------------------------------------------------------
+    // PASS 5B: First-Person Double-Barrel Shotgun Viewmodel (1 draw, real IBL reflections, depth-cleared!)
+    // -------------------------------------------------------------------------
+    if (prog_world_ && meshes_.shotgun_mesh.vao) {
+        // Build camera basis vectors from yaw & pitch (matches mat4_look right-handed convention)
+        float cy = std::cos(yaw), sy = std::sin(yaw);
+        float cp = std::cos(pitch), sp = std::sin(pitch);
+        Vec3 cam_r{cy, 0.0f, sy};
+        Vec3 cam_f{sy * cp, sp, -cy * cp};
+        Vec3 cam_u = cross3(cam_r, cam_f);
+        // Subtle idle breathing + walk bob so the shotgun feels alive in your hands
+        float move_amt = clampf(cam_vel.w / 4.0f, 0.0f, 1.0f);
+        float bob_mul = cfg.gun_bob;
+        float bob_x = (std::sin(time_sec * 1.4f) * 0.0025f + std::sin(time_sec * 6.8f) * 0.011f * move_amt) * bob_mul;
+        float bob_y = (std::cos(time_sec * 2.8f) * 0.0020f + std::abs(std::cos(time_sec * 6.8f)) * -0.012f * move_amt) * bob_mul;
+        // Local weapon offset (configurable via F8 GUN tab)
+        Vec3 gun_pos = origin.rel_pos + cam_r * (cfg.gun_x + bob_x) + cam_u * (cfg.gun_y + bob_y) + cam_f * cfg.gun_z;
+        constexpr float kDeg2Rad = 0.0174532925f;
+        float y_rad = cfg.gun_yaw_deg * kDeg2Rad;
+        float p_rad = cfg.gun_pitch_deg * kDeg2Rad;
+        float r_rad = cfg.gun_roll_deg * kDeg2Rad;
+        float cyg = std::cos(y_rad), syg = std::sin(y_rad);
+        float cpg = std::cos(p_rad), spg = std::sin(p_rad);
+        float crg = std::cos(r_rad), srg = std::sin(r_rad);
+        // Apply yaw (about camera up), then pitch (about gun right), then roll (about gun forward)
+        Vec3 g_r0 = cam_r * cyg + cam_f * syg;
+        Vec3 g_f0 = cam_f * cyg - cam_r * syg;
+        Vec3 g_u0 = cam_u;
+        Vec3 g_r1 = g_r0;
+        Vec3 g_f1 = g_f0 * cpg + g_u0 * spg;
+        Vec3 g_u1 = g_u0 * cpg - g_f0 * spg;
+        Vec3 g_r = (g_r1 * crg + g_u1 * srg) * cfg.gun_scale;
+        Vec3 g_u = (g_u1 * crg - g_r1 * srg) * cfg.gun_scale;
+        Vec3 g_b = (g_f1 * -1.0f) * cfg.gun_scale; // +Z points back toward shoulder
+        Mat4 vm{};
+        vm.m[0] = g_r.x; vm.m[1] = g_r.y; vm.m[2] = g_r.z; vm.m[3] = 0.0f;
+        vm.m[4] = g_u.x; vm.m[5] = g_u.y; vm.m[6] = g_u.z; vm.m[7] = 0.0f;
+        vm.m[8] = g_b.x; vm.m[9] = g_b.y; vm.m[10] = g_b.z; vm.m[11] = 0.0f;
+        vm.m[12] = gun_pos.x; vm.m[13] = gun_pos.y; vm.m[14] = gun_pos.z; vm.m[15] = 1.0f;
+
+        glClear(GL_DEPTH_BUFFER_BIT);
+        glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LESS); glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND); glEnable(GL_CULL_FACE); glCullFace(GL_BACK);
+        glUseProgram(prog_world_);
+        glUniformMatrix4fv(uW_.viewProj, 1, GL_FALSE, vp.m);
+        glUniformMatrix4fv(uW_.vmModel, 1, GL_FALSE, vm.m);
+        glUniform3f(uW_.camPos, origin.rel_pos.x, origin.rel_pos.y, origin.rel_pos.z);
+        glUniform1f(uW_.passMode, 7.0f);
+        glUniform1f(uW_.simplePass, 0.0f);
+        glUniform1f(uW_.pomOn, 0.0f);
+        glUniform1f(uW_.furShell, 0.0f);
+        glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D_ARRAY, pak.pbr_array());
+        glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D_ARRAY, c3d.texture());
+        glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, pak.noise_lut());
+        glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_2D, pak.refl_map());
+        glActiveTexture(GL_TEXTURE4); glBindTexture(GL_TEXTURE_2D, hero_shadow.shadow_tex());
+        draw_inst(meshes_.shotgun_mesh, 1u);
     }
 
     // PASS 6A: Lightweight 3D Reprojected Camera Motion Blur Resolve onto Backbuffer 0 (<= 3 Taps!)

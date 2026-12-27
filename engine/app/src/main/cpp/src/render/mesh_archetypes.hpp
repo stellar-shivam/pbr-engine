@@ -77,6 +77,7 @@ public:
     StaticInstancedMesh contact_decal;   // 8-tri multiplicative foot/crate contact ellipse
     StaticInstancedMesh footprint_decal; // 2-tri world-space snow boot trail quad (up to 256 persistent steps!)
     StaticInstancedMesh weather_shafts;  // 24-tri dynamic sun-locked shafts
+    StaticInstancedMesh shotgun_mesh;    // Smooth-cylinder double-barrel shotgun first-person viewmodel
 
     GLuint grass_vao = 0, grass_vbo = 0, grass_inst_vbo = 0, grass_ibo = 0;
     GLsizei grass_idx_count = 0;

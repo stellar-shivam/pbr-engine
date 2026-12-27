@@ -97,6 +97,33 @@ struct FeelConfig {
     float leaf_snow = 0.479f;
     float leaf_bright = 2.200f;
     float leaf_wrap = 1.000f;
+    // Shotgun viewmodel tuning (hip/default)
+    float gun_x = 0.200f;
+    float gun_y = -0.145f;
+    float gun_z = 0.470f;
+    float gun_scale = 1.000f;
+    float gun_yaw_deg = 5.16f;
+    float gun_pitch_deg = 0.00f;
+    float gun_roll_deg = 0.00f;
+    float gun_bob = 1.000f;
+    // Tree profiling toggles (1.0 = ON, 0.0 = OFF) & LOD multiplier
+    float tree_trunk_on = 1.0f;
+    float tree_sdf_on = 1.0f;
+    float tree_core_on = 1.0f;
+    float tree_twig_on = 1.0f;
+    float tree_lod1_on = 1.0f;
+    float tree_lod2_on = 1.0f;
+    float tree_shadow_on = 1.0f;
+    float tree_lod_mul = 1.0f;
+};
+
+struct GunPose {
+    float x, y, z, scale, yaw_deg, pitch_deg, roll_deg, bob;
+};
+
+// Saved from /home/shivamkp/feel_config.json as the ADS / Aim keyframe for the future animation layer
+inline constexpr GunPose kShotgunAimPose = {
+    0.008f, -0.145f, 0.701f, 1.710f, 0.00f, 1.69f, 0.85f, 3.000f
 };
 
 class GameSimulation {

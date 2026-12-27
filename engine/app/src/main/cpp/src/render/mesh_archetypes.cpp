@@ -276,14 +276,94 @@ void add_beam(RawBuilder& m, Vec3 p0, Vec3 p1, float rw, float rh, uint8_t mat, 
     }
 }
 
+// Smooth-normal tapered cylinder between p0 and p1 with per-end AO, roughness & optional caps
+void add_smooth_cyl(RawBuilder& m, Vec3 p0, Vec3 p1, float r0, float r1, int sides, uint8_t mat,
+                    float rough0, float rough1, float ao0, float ao1, bool cap0 = false, bool cap1 = false,
+                    float tag_override = -99.0f) {
+    Vec3 d = p1 - p0;
+    float len = len3(d);
+    if (len < 1e-5f) return;
+    Vec3 fwd = d * (1.0f / len);
+    Vec3 ref = (std::abs(fwd.y) > 0.92f) ? Vec3{0.0f, 0.0f, 1.0f} : Vec3{0.0f, 1.0f, 0.0f};
+    Vec3 right = normalize3(cross3(fwd, ref));
+    Vec3 up = cross3(right, fwd);
+    float slope = (r0 - r1) / len;
+    float tag = (tag_override > -10.0f) ? tag_override : (mat == 9 ? 0.20f : 0.0f);
+    std::vector<uint16_t> a0(sides + 1), a1(sides + 1);
+    for (int s = 0; s <= sides; ++s) {
+        float ang = static_cast<float>(s) / static_cast<float>(sides) * 6.2831853f;
+        Vec3 rad = right * std::cos(ang) + up * std::sin(ang);
+        Vec3 n = normalize3(rad + fwd * slope);
+        float u = static_cast<float>(s) / static_cast<float>(sides) * 1.6f;
+        a0[s] = m.push(p0 + rad * r0, ao0, n, rough0, {0.0f, u}, mat, tag);
+        a1[s] = m.push(p1 + rad * r1, ao1, n, rough1, {clampf(len * 0.45f, 0.2f, 4.0f), u}, mat, tag);
+    }
+    for (int s = 0; s < sides; ++s) {
+        m.tri(a0[s], a1[s], a0[s + 1]);
+        m.tri(a0[s + 1], a1[s], a1[s + 1]);
+    }
+    if (cap0) {
+        uint16_t c = m.push(p0, ao0 * 0.88f, fwd * -1.0f, rough0, {0.5f, 0.5f}, mat, tag);
+        for (int s = 0; s < sides; ++s) m.tri(c, a0[s], a0[s + 1]);
+    }
+    if (cap1) {
+        uint16_t c = m.push(p1, ao1 * 0.92f, fwd, rough1, {0.5f, 0.5f}, mat, tag);
+        for (int s = 0; s < sides; ++s) m.tri(c, a1[s + 1], a1[s]);
+    }
+}
+
+// Smooth-normal ellipsoid / rounded stone (zero hard box corners!)
+void add_smooth_ell(RawBuilder& m, Vec3 c, Vec3 rad, float yaw, int sides, int rings, uint8_t mat,
+                    float rough, float ao_bot, float ao_top, float tag_override = -99.0f) {
+    float cy = std::cos(yaw), sy = std::sin(yaw);
+    float tag = (tag_override > -10.0f) ? tag_override : (mat == 9 ? 0.20f : 0.0f);
+    std::vector<uint16_t> idx((rings + 1) * (sides + 1));
+    for (int ir = 0; ir <= rings; ++ir) {
+        float t = static_cast<float>(ir) / static_cast<float>(rings);
+        float phi = (t - 0.5f) * 3.1415926f;
+        float cp = std::cos(phi), sp = std::sin(phi);
+        float ao = ao_bot + (ao_top - ao_bot) * t;
+        for (int s = 0; s <= sides; ++s) {
+            float ang = static_cast<float>(s) / static_cast<float>(sides) * 6.2831853f;
+            float ca = std::cos(ang), sa = std::sin(ang);
+            float lx = ca * cp * rad.x, ly = sp * rad.y, lz = sa * cp * rad.z;
+            Vec3 p{c.x + lx * cy - lz * sy, c.y + ly, c.z + lx * sy + lz * cy};
+            Vec3 nl{ca * cp / std::max(0.001f, rad.x), sp / std::max(0.001f, rad.y), sa * cp / std::max(0.001f, rad.z)};
+            Vec3 wn = normalize3({nl.x * cy - nl.z * sy, nl.y, nl.x * sy + nl.z * cy});
+            float u = static_cast<float>(s) / static_cast<float>(sides);
+            idx[ir * (sides + 1) + s] = m.push(p, ao, wn, rough, {u, t}, mat, tag);
+        }
+    }
+    for (int ir = 0; ir < rings; ++ir) {
+        for (int s = 0; s < sides; ++s) {
+            uint16_t a = idx[ir * (sides + 1) + s];
+            uint16_t b = idx[ir * (sides + 1) + s + 1];
+            uint16_t c0 = idx[(ir + 1) * (sides + 1) + s];
+            uint16_t d = idx[(ir + 1) * (sides + 1) + s + 1];
+            m.tri(a, c0, b);
+            m.tri(b, c0, d);
+        }
+    }
+}
+
 // Baked once in village-local coordinates. A single instance handles origin rebasing.
 StaticInstancedMesh build_village() {
     RawBuilder m;
     int id = 0;
     for (const auto& l : village::lots) {
+        // Deterministic per-house scale & subtle yaw jitter so village breaks free of rigid grid/cube clones
+        float hs_x = l.chapel ? 1.0f : (0.90f + hash2u(id + 3, 17) * 0.22f);
+        float hs_y = l.chapel ? 1.0f : (0.91f + hash2u(id + 7, 29) * 0.22f);
+        float hs_z = l.chapel ? 1.0f : (0.90f + hash2u(id + 11, 43) * 0.22f);
+        float yaw_jit = l.chapel ? 0.0f : ((hash2u(id + 5, 61) - 0.5f) * 0.24f); // ±~7 deg
+        float c_jit = std::cos(yaw_jit), s_jit = std::sin(yaw_jit);
         const float w=l.w, d=l.d, h=l.eave, peak=h+l.rise;
         const float ground = HeightClipmap::terrain_height(l.x,l.z) - village::Y;
         auto point = [&](float x, float y, float z) {
+            x *= hs_x; y *= hs_y; z *= hs_z;
+            float rx = x * c_jit - z * s_jit;
+            float rz = x * s_jit + z * c_jit;
+            x = rx; z = rz;
             for (int i=0; i<l.turn; ++i) { float old=x; x=z; z=-old; }
             return Vec3{l.x-village::X+x,ground+y,l.z-village::Z+z};
         };
@@ -364,16 +444,34 @@ StaticInstancedMesh build_village() {
         }
         if (!l.chapel) {
             float x=(id%2 ? -1:1)*w*0.51f;
-            beam(point(x,h,-1),point(x,peak+0.68f,-1),0.38f,1);
-            beam(point(x,peak+0.68f,-1),point(x,peak+0.88f,-1),0.48f,3);
+            // Smooth 6-sided stone chimney + flared cap & snow rim (breaks blocky silhouette!)
+            add_smooth_cyl(m, point(x,h,-1), point(x,peak+0.72f,-1), 0.44f, 0.36f, 6, 1, 0.86f, 0.82f, 0.62f, 0.88f, false, true);
+            add_smooth_cyl(m, point(x,peak+0.68f,-1), point(x,peak+0.90f,-1), 0.50f, 0.46f, 6, 3, 0.90f, 0.90f, 0.92f, 0.96f, true, true);
             if (id%3!=1) {
-                // 3D front porch posts + pitched porch awning roof
+                // Smooth 8-sided tapered porch posts + pitched porch awning roof
                 for (float px : {-1.15f, 1.15f}) {
-                    beam(point(px, 0.0f, d+0.92f), point(px, 2.75f, d+0.92f), 0.09f);
+                    add_smooth_cyl(m, point(px, -0.04f, d+0.92f), point(px, 2.78f, d+0.92f), 0.115f, 0.088f, 8, 9, 0.82f, 0.78f, 0.60f, 0.92f, false, true);
                 }
                 beam(point(-1.25f,2.78f,d+0.92f),point(1.25f,2.78f,d+0.92f),0.11f);
                 face(point(-1.32f,2.76f,d+1.06f),point(1.32f,2.76f,d+1.06f),
                      point(1.32f,3.24f,d),point(-1.32f,3.24f,d),3,0.91f);
+            }
+            // Alternating side lean-to woodshed annex breaks the rectangular cube silhouette!
+            if (id%2==0) {
+                float sx = (id%4==0) ? 1.0f : -1.0f;
+                float ex = sx * (w + 1.48f), ix = sx * (w - 0.02f);
+                float z0 = -d * 0.42f, z1 = d * 0.42f;
+                Vec3 p_roof0 = point(ex, 1.98f, z0), p_roof1 = point(ex, 1.98f, z1);
+                Vec3 p_wall0 = point(ix, 2.86f, z0), p_wall1 = point(ix, 2.86f, z1);
+                if (sx > 0.0f) face(p_roof0, p_roof1, p_wall1, p_wall0, 3, 0.92f);
+                else           face(p_roof1, p_roof0, p_wall0, p_wall1, 3, 0.92f);
+                // Tapered outer support posts + horizontal header + dark recessed firewood stack
+                add_smooth_cyl(m, point(ex - sx*0.14f, -0.10f, z0 + 0.14f), point(ex - sx*0.14f, 2.00f, z0 + 0.14f), 0.10f, 0.08f, 6, 9, 0.84f, 0.80f, 0.56f, 0.86f, false, true);
+                add_smooth_cyl(m, point(ex - sx*0.14f, -0.10f, z1 - 0.14f), point(ex - sx*0.14f, 2.00f, z1 - 0.14f), 0.10f, 0.08f, 6, 9, 0.84f, 0.80f, 0.56f, 0.86f, false, true);
+                beam(point(ex - sx*0.14f, 1.96f, z0 + 0.06f), point(ex - sx*0.14f, 1.96f, z1 - 0.06f), 0.085f);
+                for (float lz : {z0 + 0.55f, 0.0f, z1 - 0.55f}) {
+                    add_smooth_cyl(m, point(ix + sx*0.12f, 0.28f, lz), point(ex - sx*0.26f, 0.28f, lz), 0.24f, 0.22f, 6, 0, 0.88f, 0.88f, 0.42f, 0.54f, true, true);
+                }
             }
         } else {
             // Stone belfry, recessed louvers and a steep four-sided spire.
@@ -405,22 +503,22 @@ StaticInstancedMesh build_village() {
     Vec3 well=base(-4,-76);
     for (float s : {-1.0f,1.0f}) {
         Vec3 foot=well+Vec3{s*1.18f,0,0};
-        timber(foot-Vec3{0,0.36f,0},foot+Vec3{0,3.1f,0},0.11f);
+        add_smooth_cyl(m, foot-Vec3{0,0.36f,0}, foot+Vec3{0,3.1f,0}, 0.125f, 0.105f, 8, 9, 0.82f, 0.78f, 0.56f, 0.88f, false, true);
         timber(foot-Vec3{0,0,1.2f}+Vec3{0,0.41f,0},foot+Vec3{0,0.41f,1.2f},0.34f,1);
         timber(well+Vec3{-1.2f,0.41f,s*1.18f},well+Vec3{1.2f,0.41f,s*1.18f},0.34f,1);
         add_beam(m,well+Vec3{0,3.6f,0},well+Vec3{1.8f*s,2.55f,0},1.72f,0.14f,3,0.94f);
     }
-    timber(well+Vec3{-1.45f,2,0},well+Vec3{1.45f,2,0},0.09f);
+    add_smooth_cyl(m, well+Vec3{-1.45f,2,0}, well+Vec3{1.45f,2,0}, 0.095f, 0.095f, 6, 9, 0.82f, 0.82f, 0.74f, 0.74f, true, true);
     for (float z : village::lampZ) {
         float side = village::lampSide(z);
         Vec3 root=base(village::road(z)+side*2.8f,z);
         Vec3 top=root+Vec3{0,3.38f,0}, hook=top-Vec3{side*0.76f,0,0};
-        timber(root-Vec3{0,0.36f,0},top+Vec3{0,0.28f,0},0.105f);
-        timber(top+Vec3{side*0.23f,0,0},hook,0.082f);
-        timber(hook,hook-Vec3{0,0.29f,0},0.038f,11);
-        timber(hook-Vec3{0,0.29f,0},hook-Vec3{0,0.74f,0},0.15f,14);
-        timber(hook-Vec3{0,0.24f,0},hook-Vec3{0,0.34f,0},0.22f,11);
-        timber(hook-Vec3{0,0.74f,0},hook-Vec3{0,0.81f,0},0.19f,11);
+        add_smooth_cyl(m, root-Vec3{0,0.36f,0}, top+Vec3{0,0.28f,0}, 0.12f, 0.092f, 8, 9, 0.82f, 0.78f, 0.52f, 0.88f, false, true);
+        add_smooth_cyl(m, top+Vec3{side*0.23f,0,0}, hook, 0.088f, 0.068f, 6, 9, 0.80f, 0.76f, 0.76f, 0.84f, false, true);
+        add_smooth_cyl(m, hook, hook-Vec3{0,0.29f,0}, 0.036f, 0.036f, 6, 11, 0.34f, 0.34f, 0.85f, 0.90f, false, false);
+        add_smooth_cyl(m, hook-Vec3{0,0.29f,0}, hook-Vec3{0,0.74f,0}, 0.16f, 0.17f, 8, 14, 0.35f, 0.35f, 1.0f, 1.0f, false, false, 0.36f);
+        add_smooth_cyl(m, hook-Vec3{0,0.24f,0}, hook-Vec3{0,0.34f,0}, 0.25f, 0.12f, 8, 11, 0.28f, 0.26f, 0.88f, 0.96f, true, true);
+        add_smooth_cyl(m, hook-Vec3{0,0.74f,0}, hook-Vec3{0,0.82f,0}, 0.20f, 0.18f, 8, 11, 0.32f, 0.32f, 0.82f, 0.88f, true, true);
     }
     return upload_inst_mesh(m,1);
 }
@@ -748,14 +846,15 @@ void MeshArchetypeStore::init_gl(AAssetManager* asset_mgr) {
         auto add_bevel = [&](Vec3 c, Vec3 h, float yaw, uint8_t mat, float ao_enclosure) {
             add_bevel_box(m, c, h, yaw, mat, ao_enclosure);
         };
-        // Organic 9-stone hearth ring (staggered sizes, heights & tilt!)
+        // Organic 9-stone hearth ring (smooth rounded river cobbles — zero boxy bricks!)
         for (int s = 0; s < 9; ++s) {
             float sa = static_cast<float>(s) / 9.0f * 6.283185f + hash2u(s, 3) * 0.22f;
             float rad = 0.44f + (hash2u(s, 11) - 0.5f) * 0.08f;
-            float rx = 0.095f + hash2u(s, 19) * 0.045f;
-            float ry = 0.062f + hash2u(s, 29) * 0.032f;
-            float rz = 0.088f + hash2u(s, 41) * 0.042f;
-            add_bevel({std::cos(sa) * rad, 0.04f + ry * 0.35f, std::sin(sa) * rad}, {rx, ry, rz}, sa + 0.35f, 1, 0.74f);
+            float rx = 0.115f + hash2u(s, 19) * 0.045f;
+            float ry = 0.072f + hash2u(s, 29) * 0.032f;
+            float rz = 0.105f + hash2u(s, 41) * 0.042f;
+            add_smooth_ell(m, {std::cos(sa) * rad, 0.035f + ry * 0.40f, std::sin(sa) * rad},
+                           {rx, ry, rz}, sa + 0.35f, 6, 3, 1, 0.78f, 0.40f, 0.84f);
         }
         // Domed glowing ember/charcoal bed recessed inside stones (no fake box flame!)
         uint16_t eb_c = m.push({0.0f, 0.085f, 0.0f}, 1.0f, {0.0f, 1.0f, 0.0f}, 0.90f, {0.5f, 0.5f}, 14, 1.0f);
@@ -774,13 +873,14 @@ void MeshArchetypeStore::init_gl(AAssetManager* asset_mgr) {
         add_round_log(m, {-0.12f, 0.05f,  0.38f}, { 0.14f, 0.22f, -0.20f}, 0.052f, 0, 0.45f, 0.74f);
         add_round_log(m, { 0.16f, 0.06f,  0.34f}, {-0.16f, 0.16f, -0.24f}, 0.048f, 0, 0.42f, 0.70f);
 
-        // 3 slender lashed timber tripod stakes + hanging cast-iron kettle over coals
+        // 3 slender smooth-normal tapered lashed timber tripod stakes + hanging cast-iron kettle
         Vec3 apex{0.0f, 1.32f, 0.0f};
         for (int p = 0; p < 3; ++p) {
             float pa = static_cast<float>(p) * 2.0943951f + 0.42f;
-            add_beam(m, {std::cos(pa) * 0.76f, -0.04f, std::sin(pa) * 0.76f}, apex, 0.024f, 0.024f, 9, 0.82f);
+            add_smooth_cyl(m, {std::cos(pa) * 0.76f, -0.04f, std::sin(pa) * 0.76f}, apex,
+                           0.032f, 0.019f, 6, 9, 0.84f, 0.78f, 0.52f, 0.88f, false, true);
         }
-        add_beam(m, {0.0f, 1.28f, 0.0f}, {0.0f, 0.66f, 0.0f}, 0.012f, 0.012f, 11, 0.90f); // Iron suspension chain rod
+        add_smooth_cyl(m, {0.0f, 1.28f, 0.0f}, {0.0f, 0.66f, 0.0f}, 0.011f, 0.011f, 6, 11, 0.36f, 0.36f, 0.86f, 0.92f, false, false);
         add_round_log(m, {0.0f, 0.44f, 0.0f}, {0.0f, 0.65f, 0.0f}, 0.145f, 11, 0.52f, 0.85f); // Cast-iron cooking pot
         add_round_log(m, {0.0f, 0.65f, 0.0f}, {0.0f, 0.68f, 0.0f}, 0.158f, 11, 0.82f, 0.94f); // Pot lid rim
 
@@ -795,13 +895,13 @@ void MeshArchetypeStore::init_gl(AAssetManager* asset_mgr) {
         add_round_log(m, {-1.42f, 0.06f, 0.90f}, {-1.00f, 0.06f, 1.06f}, 0.066f, 0, 0.48f, 0.78f);
         add_round_log(m, {-1.40f, 0.17f, 0.83f}, {-0.98f, 0.17f, 0.99f}, 0.064f, 0, 0.65f, 0.92f);
 
-        // Braced timber lantern post + wrought iron bracket + warm lantern cage
-        add_bevel({-0.68f, 0.96f, 0.56f}, {0.075f, 0.98f, 0.075f}, 0.15f, 9, 0.88f);
-        add_beam(m, {-0.68f, 1.38f, 0.56f}, {-0.40f, 1.82f, 0.52f}, 0.030f, 0.030f, 9, 0.85f);
-        add_bevel({-0.50f, 1.84f, 0.52f}, {0.26f, 0.035f, 0.038f}, 0.15f, 11, 1.0f);
-        add_bevel({-0.32f, 1.72f, 0.50f}, {0.11f, 0.025f, 0.11f}, 0.15f, 11, 1.0f);
-        add_bevel({-0.32f, 1.56f, 0.50f}, {0.065f, 0.095f, 0.065f}, 0.15f, 14, 1.0f);
-        add_bevel({-0.32f, 1.43f, 0.50f}, {0.10f, 0.022f, 0.10f}, 0.15f, 11, 1.0f);
+        // Smooth tapered timber lantern post + curved iron bracket + cylindrical glowing lantern
+        add_smooth_cyl(m, {-0.68f, -0.02f, 0.56f}, {-0.68f, 1.94f, 0.56f}, 0.088f, 0.068f, 8, 9, 0.82f, 0.76f, 0.50f, 0.92f, false, true);
+        add_smooth_cyl(m, {-0.68f, 1.38f, 0.56f}, {-0.40f, 1.82f, 0.52f}, 0.032f, 0.026f, 6, 9, 0.80f, 0.76f, 0.82f, 0.90f, false, false);
+        add_smooth_cyl(m, {-0.72f, 1.84f, 0.55f}, {-0.26f, 1.84f, 0.49f}, 0.028f, 0.024f, 6, 11, 0.30f, 0.30f, 0.92f, 0.96f, true, true);
+        add_smooth_cyl(m, {-0.32f, 1.70f, 0.50f}, {-0.32f, 1.77f, 0.50f}, 0.125f, 0.045f, 8, 11, 0.28f, 0.26f, 0.88f, 0.98f, true, true);
+        add_smooth_cyl(m, {-0.32f, 1.46f, 0.50f}, {-0.32f, 1.70f, 0.50f}, 0.068f, 0.072f, 8, 14, 0.35f, 0.35f, 1.0f, 1.0f, false, false, 0.36f);
+        add_smooth_cyl(m, {-0.32f, 1.41f, 0.50f}, {-0.32f, 1.46f, 0.50f}, 0.095f, 0.105f, 8, 11, 0.32f, 0.32f, 0.82f, 0.90f, true, true);
         camp_bevel = upload_inst_mesh(m, 256);
     }
 
@@ -812,9 +912,10 @@ void MeshArchetypeStore::init_gl(AAssetManager* asset_mgr) {
         m.model_scale = HeightClipmap::LANDMARK_SCALE;
         constexpr float kCorners[4][2] = {{-2.05f, -2.05f}, {2.05f, -2.05f}, {2.05f, 2.05f}, {-2.05f, 2.05f}};
         for (const auto& cp : kCorners) {
-            add_bevel_box(m, {cp[0], -0.15f, cp[1]}, {0.34f, 0.55f, 0.34f}, 0.0f, 1, 0.82f);  // Embedded stone pier
-            add_bevel_box(m, {cp[0],  6.78f, cp[1]}, {0.16f, 6.48f, 0.16f}, 0.0f, 9, 0.88f);  // Heavy corner post
-            add_bevel_box(m, {cp[0], 14.70f, cp[1]}, {0.13f, 1.50f, 0.13f}, 0.0f, 9, 0.90f);  // Upper cabin post
+            // Tapered stone pier + smooth 8-sided tapered heavy corner post & upper cabin post
+            add_smooth_cyl(m, {cp[0], -0.70f, cp[1]}, {cp[0],  0.40f, cp[1]}, 0.44f, 0.34f, 8, 1, 0.62f, 0.86f, 0.46f, 0.84f, false, true);
+            add_smooth_cyl(m, {cp[0],  0.30f, cp[1]}, {cp[0], 13.26f, cp[1]}, 0.185f, 0.155f, 8, 9, 0.82f, 0.78f, 0.70f, 0.92f, false, true);
+            add_smooth_cyl(m, {cp[0], 13.20f, cp[1]}, {cp[0], 16.20f, cp[1]}, 0.150f, 0.130f, 8, 9, 0.80f, 0.76f, 0.86f, 0.94f, false, true);
         }
         // Horizontal tier girts & exterior X-braces across 4 structural tiers + continuous bottom & landing guardrails!
         for (int tier = 0; tier < 4; ++tier) {
@@ -1077,79 +1178,221 @@ void MeshArchetypeStore::init_gl(AAssetManager* asset_mgr) {
         window_board_mesh = upload_inst_mesh(m, 16);
     }
 
-    // 7b-4. Diegetic Player Trail Markers & Pine-Resin Fire Traps (stake + ember/cloth pennant)
+    // 7b-4. Diegetic Player Trail Markers & Pine-Resin Fire Traps (smooth tapered stake + glowing ember finial)
     {
         RawBuilder m;
-        add_bevel_box(m, {0.0f, 0.58f, 0.0f}, {0.045f, 0.58f, 0.045f}, 0.0f, 9, 0.85f);
-        add_bevel_box(m, {0.14f, 1.02f, 0.0f}, {0.16f, 0.075f, 0.018f}, 0.0f, 14, 1.0f);
-        add_bevel_box(m, {0.0f, 1.22f, 0.0f}, {0.075f, 0.095f, 0.075f}, 0.0f, 14, 1.0f);
+        add_smooth_cyl(m, {0.0f, 0.0f, 0.0f}, {0.0f, 1.16f, 0.0f}, 0.056f, 0.038f, 6, 9, 0.84f, 0.78f, 0.55f, 0.90f, false, true);
+        add_smooth_cyl(m, {0.02f, 1.02f, 0.0f}, {0.29f, 0.97f, 0.0f}, 0.068f, 0.012f, 6, 14, 0.55f, 0.45f, 0.95f, 1.0f, false, true);
+        add_smooth_ell(m, {0.0f, 1.24f, 0.0f}, {0.075f, 0.105f, 0.075f}, 0.0f, 6, 3, 14, 0.35f, 0.85f, 1.0f);
         marker_mesh = upload_inst_mesh(m, 128);
     }
 
-    // 7b-5. Phase 1 Uncanny Wendigo Warning Sign (Upright Stag Carcass Totem)
+    // 7b-5. Phase 1 Uncanny Wendigo Warning Sign (sculpted stag skull totem + curved branching antlers!)
     {
         RawBuilder m;
-        add_bevel_box(m, {0.0f, 0.85f, 0.0f}, {0.055f, 0.85f, 0.055f}, 0.0f, 0, 0.72f);
-        add_bevel_box(m, {0.0f, 1.72f, 0.06f}, {0.13f, 0.11f, 0.24f}, 0.0f, 10, 0.90f); // Bleached skull head
-        add_beam(m, {-0.08f, 1.82f, 0.0f}, {-0.38f, 2.38f, -0.05f}, 0.025f, 0.010f, 11, 0.90f);
-        add_beam(m, { 0.08f, 1.82f, 0.0f}, { 0.38f, 2.38f, -0.05f}, 0.025f, 0.010f, 11, 0.90f);
+        add_smooth_cyl(m, {0.0f, 0.0f, 0.0f}, {0.0f, 1.68f, 0.0f}, 0.072f, 0.044f, 6, 0, 0.86f, 0.78f, 0.46f, 0.82f, false, false);
+        add_smooth_ell(m, {0.0f, 1.72f, 0.06f}, {0.13f, 0.12f, 0.25f}, 0.0f, 8, 3, 10, 0.72f, 0.70f, 0.94f); // Bleached cranium & snout
+        for (float sx : {-1.0f, 1.0f}) {
+            add_smooth_cyl(m, {sx * 0.08f, 1.80f, 0.0f}, {sx * 0.26f, 2.08f, -0.02f}, 0.028f, 0.018f, 6, 11, 0.58f, 0.52f, 0.82f, 0.92f, false, false);
+            add_smooth_cyl(m, {sx * 0.26f, 2.08f, -0.02f}, {sx * 0.40f, 2.42f, -0.06f}, 0.018f, 0.008f, 6, 11, 0.52f, 0.48f, 0.90f, 0.96f, false, true);
+            add_smooth_cyl(m, {sx * 0.24f, 2.05f, -0.02f}, {sx * 0.34f, 2.26f, 0.14f}, 0.013f, 0.006f, 5, 11, 0.54f, 0.48f, 0.88f, 0.95f, false, true); // Brow tine
+        }
         carcass_mesh = upload_inst_mesh(m, 32);
     }
 
-    // 7b-6. Co-op Teammate Survivor Proxy (Warm winter parka + pack + handheld lantern, 1 instanced draw!)
+    // 7b-6. Co-op Teammate Survivor Proxy (smooth winter parka silhouette — zero Minecraft boxes!)
     {
         RawBuilder m;
-        add_bevel_box(m, {-0.11f, 0.44f, 0.0f}, {0.08f, 0.44f, 0.09f}, 0.0f, 10, 0.55f); // L leg
-        add_bevel_box(m, { 0.11f, 0.44f, 0.0f}, {0.08f, 0.44f, 0.09f}, 0.0f, 10, 0.55f); // R leg
-        add_bevel_box(m, {0.0f, 1.18f, 0.0f}, {0.23f, 0.34f, 0.15f}, 0.0f, 10, 0.85f);   // Winter coat torso
-        add_bevel_box(m, {0.0f, 1.66f, 0.02f}, {0.13f, 0.15f, 0.13f}, 0.0f, 10, 0.92f);  // Fur-trimmed hood
-        add_bevel_box(m, {0.0f, 1.22f, -0.18f}, {0.16f, 0.22f, 0.08f}, 0.0f, 9, 0.72f);  // Field backpack
-        add_bevel_box(m, {0.26f, 1.05f, 0.22f}, {0.05f, 0.08f, 0.05f}, 0.0f, 14, 1.0f);  // Handheld lantern glow
+        // Tapered boots/legs
+        for (float sx : {-0.115f, 0.115f}) {
+            add_smooth_cyl(m, {sx, 0.0f, 0.0f}, {sx * 0.94f, 0.86f, 0.0f}, 0.072f, 0.105f, 8, 10, 0.78f, 0.74f, 0.42f, 0.76f, false, false);
+        }
+        // Rounded winter parka torso + fur-trimmed hood
+        add_smooth_ell(m, {0.0f, 1.18f, 0.0f}, {0.25f, 0.38f, 0.18f}, 0.0f, 8, 3, 10, 0.74f, 0.62f, 0.92f);
+        add_smooth_ell(m, {0.0f, 1.66f, 0.02f}, {0.14f, 0.16f, 0.15f}, 0.0f, 8, 3, 10, 0.78f, 0.78f, 0.96f);
+        // Rounded expedition backpack + glowing cylindrical handheld lantern
+        add_smooth_ell(m, {0.0f, 1.22f, -0.19f}, {0.17f, 0.24f, 0.10f}, 0.0f, 8, 3, 9, 0.82f, 0.56f, 0.86f);
+        add_smooth_cyl(m, {0.26f, 0.97f, 0.22f}, {0.26f, 1.13f, 0.22f}, 0.052f, 0.056f, 8, 14, 0.35f, 0.35f, 1.0f, 1.0f, true, true, 0.36f);
         survivor_mesh = upload_inst_mesh(m, 8);
     }
 
-    // 7c. Arched Timber Footbridge Across Winding Taiga River (grounded in stone bank abutments!)
+    // 7c. Arched Timber Footbridge (smooth-normal cylinders, continuous curved rails/stringers,
+    //     slope-tilted arch planks, waterline AO/roughness, tapered stone abutments — ~23% FEWER tris!)
     {
         RawBuilder m;
         auto deck_y = [](float lz) -> float {
             float u = clampf(std::abs(lz) / 9.6f, 0.0f, 1.0f);
             return 0.42f + 1.05f * (1.0f - u * u);
         };
-        add_bevel_box(m, {0.0f, -0.45f, -9.25f}, {1.42f, 0.72f, 0.45f}, 0.0f, 1, 0.80f);
-        add_bevel_box(m, {0.0f, -0.45f,  9.25f}, {1.42f, 0.72f, 0.45f}, 0.0f, 1, 0.80f);
+        auto deck_slope = [](float lz) -> float {
+            float u = clampf(lz / 9.6f, -1.0f, 1.0f);
+            return -2.10f * u / 9.6f; // dy/dz
+        };
+        // Smooth-normal cylinder segment with per-end AO & roughness (for wet pilings, posts & rails)
+        auto b_cyl = [&](Vec3 p0, Vec3 p1, float r0, float r1, int sides, uint8_t mat,
+                         float rough0, float rough1, float ao0, float ao1, bool cap0, bool cap1) {
+            Vec3 d = p1 - p0;
+            float len = len3(d);
+            if (len < 1e-4f) return;
+            Vec3 fwd = d * (1.0f / len);
+            Vec3 ref = (std::abs(fwd.y) > 0.92f) ? Vec3{0.0f, 0.0f, 1.0f} : Vec3{0.0f, 1.0f, 0.0f};
+            Vec3 right = normalize3(cross3(fwd, ref));
+            Vec3 up = cross3(right, fwd);
+            float slope = (r0 - r1) / len;
+            float tag = mat == 9 ? 0.20f : 0.0f;
+            std::vector<uint16_t> a0(sides + 1), a1(sides + 1);
+            for (int s = 0; s <= sides; ++s) {
+                float ang = static_cast<float>(s) / static_cast<float>(sides) * 6.2831853f;
+                Vec3 rad = right * std::cos(ang) + up * std::sin(ang);
+                Vec3 n = normalize3(rad + fwd * slope);
+                float u = static_cast<float>(s) / static_cast<float>(sides) * 1.6f;
+                a0[s] = m.push(p0 + rad * r0, ao0, n, rough0, {0.0f, u}, mat, tag);
+                a1[s] = m.push(p1 + rad * r1, ao1, n, rough1, {clampf(len * 0.45f, 0.2f, 4.0f), u}, mat, tag);
+            }
+            for (int s = 0; s < sides; ++s) {
+                m.tri(a0[s], a1[s], a0[s + 1]);
+                m.tri(a0[s + 1], a1[s], a1[s + 1]);
+            }
+            if (cap0) {
+                uint16_t c = m.push(p0, ao0 * 0.90f, fwd * -1.0f, rough0, {0.5f, 0.5f}, mat, tag);
+                for (int s = 0; s < sides; ++s) m.tri(c, a0[s], a0[s + 1]);
+            }
+            if (cap1) {
+                uint16_t c = m.push(p1, ao1 * 0.92f, fwd, rough1, {0.5f, 0.5f}, mat, tag);
+                for (int s = 0; s < sides; ++s) m.tri(c, a1[s + 1], a1[s]);
+            }
+        };
+        // Continuous smooth-normal curved tube following the bridge arch (zero seams!)
+        auto b_tube = [&](float sx, float y_off, float z0, float z1, int segs, float rad, int sides,
+                          float rough, float ao_val) {
+            float tag = 0.20f;
+            int nr = segs + 1;
+            std::vector<uint16_t> idx(nr * (sides + 1));
+            for (int i = 0; i < nr; ++i) {
+                float t = static_cast<float>(i) / static_cast<float>(segs);
+                float z = z0 + (z1 - z0) * t;
+                float y = deck_y(z) + y_off;
+                Vec3 fwd = normalize3({0.0f, deck_slope(z), 1.0f});
+                Vec3 right{1.0f, 0.0f, 0.0f};
+                Vec3 up = cross3(right, fwd);
+                float along = (z - z0) * 0.42f;
+                for (int s = 0; s <= sides; ++s) {
+                    float ang = static_cast<float>(s) / static_cast<float>(sides) * 6.2831853f;
+                    Vec3 rdir = right * std::cos(ang) + up * std::sin(ang);
+                    float u = static_cast<float>(s) / static_cast<float>(sides) * 1.4f;
+                    idx[i * (sides + 1) + s] = m.push(
+                        Vec3{sx, y, z} + rdir * rad,
+                        ao_val * (0.78f + 0.22f * std::max(0.0f, rdir.y)),
+                        rdir, rough, {clampf(along, -7.0f, 7.0f), u}, 9, tag);
+                }
+            }
+            for (int i = 0; i < segs; ++i) {
+                for (int s = 0; s < sides; ++s) {
+                    uint16_t b0 = idx[i * (sides + 1) + s];
+                    uint16_t b1 = idx[i * (sides + 1) + s + 1];
+                    uint16_t t0 = idx[(i + 1) * (sides + 1) + s];
+                    uint16_t t1 = idx[(i + 1) * (sides + 1) + s + 1];
+                    m.tri(b0, t0, b1);
+                    m.tri(b1, t0, t1);
+                }
+            }
+            // End caps
+            Vec3 c0_p{sx, deck_y(z0) + y_off, z0};
+            Vec3 c0_n = normalize3({0.0f, -deck_slope(z0), -1.0f});
+            uint16_t c0 = m.push(c0_p, ao_val * 0.78f, c0_n, rough, {0.5f, 0.5f}, 9, tag);
+            for (int s = 0; s < sides; ++s) m.tri(c0, idx[s], idx[s + 1]);
+            Vec3 c1_p{sx, deck_y(z1) + y_off, z1};
+            Vec3 c1_n = normalize3({0.0f, deck_slope(z1), 1.0f});
+            int off = segs * (sides + 1);
+            uint16_t c1 = m.push(c1_p, ao_val * 0.78f, c1_n, rough, {0.5f, 0.5f}, 9, tag);
+            for (int s = 0; s < sides; ++s) m.tri(c1, idx[off + s + 1], idx[off + s]);
+        };
+        // Tapered stone bank abutment (wider at base so it seats organically into riverbank)
+        auto add_abutment = [&](float zc) {
+            float bx = 1.56f, tx = 1.36f, y0 = -1.18f, y1 = 0.28f, bz = 0.62f, tz = 0.40f;
+            Vec3 p[8] = {
+                {-bx, y0, zc - bz}, {bx, y0, zc - bz}, {bx, y0, zc + bz}, {-bx, y0, zc + bz},
+                {-tx, y1, zc - tz}, {tx, y1, zc - tz}, {tx, y1, zc + tz}, {-tx, y1, zc + tz},
+            };
+            const int faces[6][4] = {
+                {0, 1, 5, 4}, {2, 3, 7, 6}, {1, 2, 6, 5}, {3, 0, 4, 7}, {4, 5, 6, 7}, {3, 2, 1, 0}
+            };
+            for (int f = 0; f < 6; ++f) {
+                Vec3 a = p[faces[f][0]], b = p[faces[f][1]], c = p[faces[f][2]], d = p[faces[f][3]];
+                Vec3 n = normalize3(cross3(c - a, b - a));
+                if (f == 4) n = {0.0f, 1.0f, 0.0f};
+                uint16_t v0 = m.push(a, a.y < 0.0f ? 0.42f : 0.86f, n, a.y < 0.0f ? 0.52f : 0.88f, {a.x * 0.5f, a.y * 0.6f}, 1, 0.0f);
+                uint16_t v1 = m.push(b, b.y < 0.0f ? 0.42f : 0.86f, n, b.y < 0.0f ? 0.52f : 0.88f, {b.x * 0.5f, b.y * 0.6f}, 1, 0.0f);
+                uint16_t v2 = m.push(c, c.y < 0.0f ? 0.42f : 0.86f, n, c.y < 0.0f ? 0.52f : 0.88f, {c.x * 0.5f, c.y * 0.6f}, 1, 0.0f);
+                uint16_t v3 = m.push(d, d.y < 0.0f ? 0.42f : 0.86f, n, d.y < 0.0f ? 0.52f : 0.88f, {d.x * 0.5f, d.y * 0.6f}, 1, 0.0f);
+                m.tri(v0, v2, v1);
+                m.tri(v0, v3, v2);
+            }
+        };
+        add_abutment(-9.25f);
+        add_abutment( 9.25f);
+
+        // Smooth 8-sided river pilings with wet darkened waterline base + 6-sided crossbeams
         for (float sz : {-4.2f, 4.2f}) {
             float dy = deck_y(sz);
             for (float sx : {-1.05f, 1.05f}) {
-                add_bevel_box(m, {sx, (dy - 2.1f) * 0.5f, sz}, {0.12f, (dy + 2.1f) * 0.5f, 0.12f}, 0.0f, 9, 0.78f);
+                b_cyl({sx, -2.1f, sz}, {sx, dy - 0.10f, sz}, 0.145f, 0.125f, 8, 9, 0.36f, 0.78f, 0.36f, 0.86f, false, false);
             }
-            add_beam(m, {-1.18f, dy - 0.18f, sz}, {1.18f, dy - 0.18f, sz}, 0.10f, 0.10f, 9, 0.84f);
+            b_cyl({-1.22f, dy - 0.18f, sz}, {1.22f, dy - 0.18f, sz}, 0.105f, 0.105f, 6, 9, 0.76f, 0.76f, 0.74f, 0.74f, true, true);
         }
+
+        // Slope-tilted arch deck planks (0 extra tris, seamless flowing arch!)
         constexpr int PLANKS = 15;
         for (int i = 0; i < PLANKS; ++i) {
             float z0 = -9.1f + (static_cast<float>(i) / static_cast<float>(PLANKS)) * 18.2f;
             float z1 = -9.1f + (static_cast<float>(i + 1) / static_cast<float>(PLANKS)) * 18.2f;
             float zc = 0.5f * (z0 + z1);
-            float yc = deck_y(zc);
-            add_bevel_box(m, {0.0f, yc - 0.06f, zc}, {1.30f, 0.062f, 0.54f}, 0.0f, 9, 0.88f);
-            if (i < PLANKS - 1) {
-                float yn = deck_y(z1 + 0.6f);
-                for (float sx : {-1.12f, 1.12f}) {
-                    add_beam(m, {sx, yc - 0.14f, zc}, {sx, yn - 0.14f, z1 + 0.6f}, 0.08f, 0.10f, 9, 0.84f);
-                }
+            float yc = deck_y(zc) - 0.06f;
+            float sl = deck_slope(zc);
+            Vec3 fwd = normalize3({0.0f, sl, 1.0f});
+            Vec3 up{0.0f, fwd.z, -fwd.y};
+            Vec3 right{1.0f, 0.0f, 0.0f};
+            float hx = 1.30f, hy = 0.062f, hz = 0.54f;
+            Vec3 c{0.0f, yc, zc};
+            Vec3 q[8] = {
+                c - right * hx - up * hy + fwd * hz, c + right * hx - up * hy + fwd * hz,
+                c + right * hx + up * hy + fwd * hz, c - right * hx + up * hy + fwd * hz,
+                c - right * hx - up * hy - fwd * hz, c + right * hx - up * hy - fwd * hz,
+                c + right * hx + up * hy - fwd * hz, c - right * hx + up * hy - fwd * hz,
+            };
+            const int pf[6][4] = {
+                {0, 1, 2, 3}, {5, 4, 7, 6}, {1, 5, 6, 2}, {4, 0, 3, 7}, {3, 2, 6, 7}, {4, 5, 1, 0}
+            };
+            const Vec3 pn[6] = {fwd, fwd * -1.0f, right, right * -1.0f, up, up * -1.0f};
+            for (int f = 0; f < 6; ++f) {
+                float p_ao = (f == 4) ? 0.96f : ((f == 5) ? 0.54f : 0.78f);
+                float p_r  = (f == 4) ? 0.68f : 0.84f;
+                Vec3 a = q[pf[f][0]], b = q[pf[f][1]], d = q[pf[f][2]], e = q[pf[f][3]];
+                Vec2 ua{a.x * 0.6f, (f < 2 ? a.y : a.z) * 0.6f};
+                Vec2 ub{b.x * 0.6f, (f < 2 ? b.y : b.z) * 0.6f};
+                Vec2 ud{d.x * 0.6f, (f < 2 ? d.y : d.z) * 0.6f};
+                Vec2 ue{e.x * 0.6f, (f < 2 ? e.y : e.z) * 0.6f};
+                uint16_t v0 = m.push(a, p_ao, pn[f], p_r, ua, 9, 0.20f);
+                uint16_t v1 = m.push(b, p_ao, pn[f], p_r, ub, 9, 0.20f);
+                uint16_t v2 = m.push(d, p_ao, pn[f], p_r, ud, 9, 0.20f);
+                uint16_t v3 = m.push(e, p_ao, pn[f], p_r, ue, 9, 0.20f);
+                m.tri(v0, v1, v2);
+                m.tri(v0, v2, v3);
             }
+        }
+
+        // Continuous curved 6-sided under-deck stringers + smooth round posts + continuous arched rails!
+        for (float sx : {-1.12f, 1.12f}) {
+            b_tube(sx, -0.145f, -9.1f, 9.1f, 8, 0.095f, 6, 0.82f, 0.72f);
         }
         for (float sx : {-1.22f, 1.22f}) {
             for (int p = 0; p < 7; ++p) {
                 float pz = -8.7f + static_cast<float>(p) * 2.9f;
                 float py = deck_y(pz);
-                add_bevel_box(m, {sx, py + 0.52f, pz}, {0.06f, 0.54f, 0.06f}, 0.0f, 9, 0.90f);
-                if (p < 6) {
-                    float nz = -8.7f + static_cast<float>(p + 1) * 2.9f;
-                    float ny = deck_y(nz);
-                    add_beam(m, {sx, py + 1.00f, pz}, {sx, ny + 1.00f, nz}, 0.055f, 0.05f, 9, 0.92f);
-                    add_beam(m, {sx, py + 0.55f, pz}, {sx, ny + 0.55f, nz}, 0.040f, 0.036f, 9, 0.88f);
-                }
+                b_cyl({sx, py - 0.02f, pz}, {sx, py + 1.07f, pz}, 0.068f, 0.060f, 6, 9, 0.76f, 0.72f, 0.60f, 0.98f, false, true);
             }
+            b_tube(sx, 1.00f, -8.78f, 8.78f, 8, 0.056f, 6, 0.68f, 0.94f);
+            b_tube(sx, 0.55f, -8.74f, 8.74f, 8, 0.040f, 6, 0.78f, 0.86f);
         }
         bridge_mesh = upload_inst_mesh(m, 4);
     }
@@ -1380,6 +1623,179 @@ void MeshArchetypeStore::init_gl(AAssetManager* asset_mgr) {
     make_shared_shadow(bridge_mesh, shadow_bridge_vao);
     make_shared_shadow(cabin_mesh, shadow_cabin_vao);
     make_shared_shadow(village_mesh, shadow_village_vao);
+
+    // 10. First-Person Double-Barrel Shotgun (100% smooth-normal cylinders & elliptical lofts, ZERO cuboids!)
+    {
+        RawBuilder m;
+        // Smooth tapered cylinder between p0 and p1 with optional end caps
+        auto cyl = [&](Vec3 p0, Vec3 p1, float r0, float r1, int sides, uint8_t mat,
+                       float rough, float sss, float ao0, float ao1, bool cap0, bool cap1) {
+            Vec3 d = p1 - p0;
+            float len = len3(d);
+            if (len < 1e-5f) return;
+            Vec3 fwd = d * (1.0f / len);
+            Vec3 ref = (std::abs(fwd.y) > 0.92f) ? Vec3{0.0f, 0.0f, 1.0f} : Vec3{0.0f, 1.0f, 0.0f};
+            Vec3 right = normalize3(cross3(fwd, ref));
+            Vec3 up = cross3(right, fwd);
+            float slope = (r0 - r1) / len;
+            std::vector<uint16_t> a0(sides + 1), a1(sides + 1);
+            for (int s = 0; s <= sides; ++s) {
+                float ang = static_cast<float>(s) / static_cast<float>(sides) * 6.2831853f;
+                float ca = std::cos(ang), sa = std::sin(ang);
+                Vec3 rad = right * ca + up * sa;
+                Vec3 n = normalize3(rad + fwd * slope);
+                float u = static_cast<float>(s) / static_cast<float>(sides) * 2.0f;
+                a0[s] = m.push(p0 + rad * r0, ao0, n, rough, {u, 0.0f}, mat, sss);
+                a1[s] = m.push(p1 + rad * r1, ao1, n, rough, {u, clampf(len * 4.0f, 0.1f, 3.0f)}, mat, sss);
+            }
+            for (int s = 0; s < sides; ++s) {
+                m.tri(a0[s], a1[s], a0[s + 1]);
+                m.tri(a0[s + 1], a1[s], a1[s + 1]);
+            }
+            if (cap0) {
+                uint16_t c = m.push(p0, ao0 * 0.85f, fwd * -1.0f, rough, {0.5f, 0.5f}, mat, sss);
+                for (int s = 0; s < sides; ++s) m.tri(c, a0[s], a0[s + 1]);
+            }
+            if (cap1) {
+                uint16_t c = m.push(p1, ao1 * 0.85f, fwd, rough, {0.5f, 0.5f}, mat, sss);
+                for (int s = 0; s < sides; ++s) m.tri(c, a1[s + 1], a1[s]);
+            }
+        };
+        // Smooth lofted elliptical profile along Z (for sculpted receiver, fore-end, grip & buttstock!)
+        struct Ring { float z, cy, rx, ry, ao; };
+        auto loft_ell = [&](const std::vector<Ring>& rings, int sides, uint8_t mat, float rough, float sss, bool cap_back, bool cap_front) {
+            int nr = static_cast<int>(rings.size());
+            std::vector<uint16_t> idx(nr * (sides + 1));
+            for (int i = 0; i < nr; ++i) {
+                const auto& r = rings[i];
+                float dz_prev = (i > 0) ? (r.z - rings[i - 1].z) : (rings[1].z - r.z);
+                float dy_prev = (i > 0) ? (r.cy - rings[i - 1].cy) : (rings[1].cy - r.cy);
+                Vec3 tang = normalize3({0.0f, dy_prev, dz_prev});
+                for (int s = 0; s <= sides; ++s) {
+                    float ang = static_cast<float>(s) / static_cast<float>(sides) * 6.2831853f;
+                    float ca = std::cos(ang), sa = std::sin(ang);
+                    Vec3 p{r.rx * ca, r.cy + r.ry * sa, r.z};
+                    Vec3 rad = normalize3({ca / std::max(0.001f, r.rx), sa / std::max(0.001f, r.ry), 0.0f});
+                    // Blend radial normal slightly against spine slope for clean longitudinal shading
+                    Vec3 n = normalize3(rad - tang * dot3(rad, tang));
+                    float u = static_cast<float>(s) / static_cast<float>(sides) * 2.0f;
+                    float v = (r.z - rings[0].z) * 3.5f;
+                    idx[i * (sides + 1) + s] = m.push(p, r.ao, n, rough, {u, clampf(v, -3.0f, 3.0f)}, mat, sss);
+                }
+            }
+            for (int i = 0; i < nr - 1; ++i) {
+                for (int s = 0; s < sides; ++s) {
+                    uint16_t b0 = idx[i * (sides + 1) + s];
+                    uint16_t b1 = idx[i * (sides + 1) + s + 1];
+                    uint16_t t0 = idx[(i + 1) * (sides + 1) + s];
+                    uint16_t t1 = idx[(i + 1) * (sides + 1) + s + 1];
+                    m.tri(b0, b1, t0);
+                    m.tri(b1, t1, t0);
+                }
+            }
+            if (cap_front) {
+                const auto& r = rings.front();
+                uint16_t c = m.push({0.0f, r.cy, r.z}, r.ao * 0.85f, {0.0f, 0.0f, -1.0f}, rough, {0.5f, 0.5f}, mat, sss);
+                for (int s = 0; s < sides; ++s) m.tri(c, idx[s + 1], idx[s]);
+            }
+            if (cap_back) {
+                const auto& r = rings.back();
+                int off = (nr - 1) * (sides + 1);
+                uint16_t c = m.push({0.0f, r.cy, r.z}, r.ao * 0.85f, {0.0f, 0.0f, 1.0f}, rough, {0.5f, 0.5f}, mat, sss);
+                for (int s = 0; s < sides; ++s) m.tri(c, idx[off + s], idx[off + s + 1]);
+            }
+        };
+        // Smooth sphere helper (front brass bead sight)
+        auto sphere = [&](Vec3 c, float r, int segs, uint8_t mat, float rough, float sss) {
+            for (int iy = 0; iy < segs / 2; ++iy) {
+                float p0 = (static_cast<float>(iy) / (segs / 2) - 0.5f) * 3.1415926f;
+                float p1 = (static_cast<float>(iy + 1) / (segs / 2) - 0.5f) * 3.1415926f;
+                float y0 = c.y + std::sin(p0) * r, r0 = std::cos(p0) * r;
+                float y1 = c.y + std::sin(p1) * r, r1 = std::cos(p1) * r;
+                cyl({c.x, y0, c.z}, {c.x, y1, c.z}, std::max(0.0004f, r0), std::max(0.0004f, r1), segs, mat, rough, sss, 0.95f, 1.0f, false, false);
+            }
+        };
+
+        // --- Twin side-by-side blued steel barrels (16-sided smooth-normal cylinders) ---
+        for (float sx : {-0.0155f, 0.0155f}) {
+            cyl({sx, 0.0f, 0.020f},  {sx, 0.0f, -0.220f}, 0.0148f, 0.0138f, 16, 11, 0.18f, 0.0f, 0.85f, 0.96f, true, false);
+            cyl({sx, 0.0f, -0.220f}, {sx, 0.0f, -0.555f}, 0.0138f, 0.0126f, 16, 11, 0.16f, 0.0f, 0.96f, 1.00f, false, false);
+            // Flared choked muzzle lip + recessed dark hollow bore
+            cyl({sx, 0.0f, -0.555f}, {sx, 0.0f, -0.585f}, 0.0126f, 0.0136f, 16, 11, 0.15f, 0.0f, 0.98f, 0.92f, false, true);
+            cyl({sx, 0.0f, -0.586f}, {sx, 0.0f, -0.540f}, 0.0098f, 0.0094f, 12, 11, 0.92f, -0.5f, 0.30f, 0.12f, true, true);
+            // Twin brass shell rims peeking cleanly at the breech seam (capped solid!)
+            cyl({sx, 0.0f, 0.014f},  {sx, 0.0f, 0.032f},  0.0146f, 0.0146f, 12, 11, 0.16f, 0.8f, 0.90f, 0.95f, true, true);
+        }
+        // Center raised barrel sight rib + brass front bead sight
+        cyl({0.0f, 0.0122f, 0.015f}, {0.0f, 0.0112f, -0.578f}, 0.0056f, 0.0046f, 10, 11, 0.20f, 0.0f, 0.92f, 1.0f, true, true);
+        sphere({0.0f, 0.0185f, -0.562f}, 0.0036f, 10, 11, 0.12f, 0.8f);
+        // Under-rib joining both barrels forward of the fore-end
+        cyl({0.0f, -0.0105f, -0.240f}, {0.0f, -0.0098f, -0.565f}, 0.0050f, 0.0042f, 10, 11, 0.24f, 0.0f, 0.72f, 0.82f, true, true);
+
+        // Rounded steel barrel band / lug clamping both barrels
+        loft_ell({
+            {-0.185f, -0.002f, 0.0315f, 0.0180f, 0.85f},
+            {-0.168f, -0.002f, 0.0322f, 0.0186f, 0.94f},
+            {-0.152f, -0.002f, 0.0315f, 0.0180f, 0.85f},
+        }, 16, 11, 0.19f, 0.0f, true, true);
+
+        // --- Contoured break-action steel receiver (smooth elliptical loft overlapping breech & grip seamlessly) ---
+        loft_ell({
+            {0.012f, -0.002f, 0.0315f, 0.0205f, 0.88f},
+            {0.035f, -0.002f, 0.0325f, 0.0222f, 0.98f},
+            {0.072f, -0.004f, 0.0312f, 0.0212f, 0.96f},
+            {0.108f, -0.009f, 0.0272f, 0.0188f, 0.90f},
+            {0.142f, -0.021f, 0.0215f, 0.0175f, 0.82f},
+        }, 16, 11, 0.17f, 0.0f, true, true);
+
+        // Sculpted top break-action locking lever (swept slightly right)
+        cyl({0.0f, 0.019f, 0.056f}, {0.004f, 0.024f, 0.095f}, 0.0068f, 0.0052f, 10, 11, 0.16f, 0.0f, 0.92f, 1.0f, true, false);
+        cyl({0.004f, 0.024f, 0.095f}, {0.011f, 0.022f, 0.124f}, 0.0052f, 0.0064f, 10, 11, 0.15f, 0.0f, 1.0f, 0.96f, false, true);
+
+        // Twin curved side hammers (swept steel cylinders)
+        for (float sx : {-0.023f, 0.023f}) {
+            cyl({sx, 0.006f, 0.072f}, {sx * 1.08f, 0.026f, 0.088f}, 0.0046f, 0.0038f, 8, 11, 0.20f, 0.0f, 0.88f, 0.98f, true, false);
+            cyl({sx * 1.08f, 0.026f, 0.088f}, {sx * 1.12f, 0.032f, 0.104f}, 0.0038f, 0.0048f, 8, 11, 0.18f, 0.0f, 0.98f, 0.95f, false, true);
+        }
+
+        // Smooth curved steel trigger guard loop + twin brass triggers
+        const Vec3 tg[] = {
+            {0.0f, -0.021f, 0.048f}, {0.0f, -0.036f, 0.062f}, {0.0f, -0.046f, 0.088f},
+            {0.0f, -0.047f, 0.118f}, {0.0f, -0.040f, 0.142f}, {0.0f, -0.028f, 0.158f}
+        };
+        for (int i = 0; i < 5; ++i) {
+            cyl(tg[i], tg[i + 1], 0.0034f, 0.0034f, 8, 11, 0.20f, 0.0f, 0.78f, 0.86f, i == 0, i == 4);
+        }
+        cyl({-0.0045f, -0.021f, 0.088f}, {-0.0045f, -0.039f, 0.098f}, 0.0022f, 0.0018f, 8, 11, 0.16f, 0.8f, 0.90f, 0.98f, true, true);
+        cyl({ 0.0045f, -0.021f, 0.098f}, { 0.0045f, -0.039f, 0.108f}, 0.0022f, 0.0018f, 8, 11, 0.16f, 0.8f, 0.90f, 0.98f, true, true);
+
+        // --- Sculpted walnut fore-end (smooth tapered elliptical tube cradling barrels) ---
+        loft_ell({
+            {-0.268f, -0.009f, 0.015f, 0.012f, 0.78f},
+            {-0.235f, -0.011f, 0.028f, 0.018f, 0.90f},
+            {-0.160f, -0.012f, 0.033f, 0.021f, 0.96f},
+            {-0.060f, -0.012f, 0.033f, 0.022f, 0.94f},
+            { 0.014f, -0.010f, 0.031f, 0.020f, 0.84f},
+        }, 14, 9, 0.44f, 0.22f, true, true);
+
+        // --- Sculpted walnut pistol grip & buttstock (continuous smooth elliptical loft) ---
+        loft_ell({
+            {0.105f, -0.011f, 0.025f, 0.018f, 0.86f},
+            {0.145f, -0.024f, 0.021f, 0.020f, 0.92f},
+            {0.188f, -0.044f, 0.019f, 0.022f, 0.96f},
+            {0.235f, -0.056f, 0.020f, 0.028f, 0.95f},
+            {0.310f, -0.068f, 0.022f, 0.042f, 0.94f},
+            {0.400f, -0.082f, 0.023f, 0.056f, 0.92f},
+            {0.460f, -0.092f, 0.024f, 0.062f, 0.88f},
+        }, 14, 9, 0.42f, 0.24f, true, false);
+        // Contoured matte-black recoil pad cap
+        loft_ell({
+            {0.460f, -0.092f, 0.0245f, 0.0625f, 0.72f},
+            {0.482f, -0.095f, 0.0240f, 0.0615f, 0.65f},
+        }, 14, 11, 0.88f, -0.5f, true, true);
+
+        shotgun_mesh = upload_inst_mesh(m, 1);
+    }
 }
 
 void MeshArchetypeStore::destroy_gl() {
@@ -1390,7 +1806,7 @@ void MeshArchetypeStore::destroy_gl() {
     trunk_sdf.destroy(); lod0_trunk_3d.destroy(); lod0_core.destroy(); lod0_twig_card.destroy(); lod1_crown.destroy(); shadow_tree.destroy();
     lod2_spire.destroy(); rock_voronoi.destroy(); camp_bevel.destroy(); watchtower_mesh.destroy(); cabin_mesh.destroy();
     window_board_mesh.destroy(); marker_mesh.destroy(); carcass_mesh.destroy(); survivor_mesh.destroy(); bridge_mesh.destroy(); water_disc.destroy();
-    contact_decal.destroy(); footprint_decal.destroy(); weather_shafts.destroy();
+    contact_decal.destroy(); footprint_decal.destroy(); weather_shafts.destroy(); shotgun_mesh.destroy();
     if (grass_vao) { glDeleteVertexArrays(1, &grass_vao); grass_vao = 0; }
     if (grass_vbo) { glDeleteBuffers(1, &grass_vbo); grass_vbo = 0; }
     if (grass_inst_vbo) { glDeleteBuffers(1, &grass_inst_vbo); grass_inst_vbo = 0; }

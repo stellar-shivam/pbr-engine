@@ -85,8 +85,32 @@ static constexpr FeelSliderSpec kLeafSliders[] = {
 };
 static constexpr int kNumLeafSliders = static_cast<int>(sizeof(kLeafSliders) / sizeof(kLeafSliders[0]));
 
+static constexpr FeelSliderSpec kGunSliders[] = {
+    {"GUN X",     -0.40f,  0.60f, &taiga::FeelConfig::gun_x,            3},
+    {"GUN Y",     -0.50f,  0.30f, &taiga::FeelConfig::gun_y,            3},
+    {"GUN Z",      0.15f,  1.00f, &taiga::FeelConfig::gun_z,            3},
+    {"GUN SCALE",  0.30f,  2.50f, &taiga::FeelConfig::gun_scale,        2},
+    {"GUN YAW",  -90.00f, 90.00f, &taiga::FeelConfig::gun_yaw_deg,      1},
+    {"GUN PITCH",-60.00f, 60.00f, &taiga::FeelConfig::gun_pitch_deg,    1},
+    {"GUN ROLL", -60.00f, 60.00f, &taiga::FeelConfig::gun_roll_deg,     1},
+    {"GUN BOB",    0.00f,  3.00f, &taiga::FeelConfig::gun_bob,          2},
+};
+static constexpr int kNumGunSliders = static_cast<int>(sizeof(kGunSliders) / sizeof(kGunSliders[0]));
+
+static constexpr FeelSliderSpec kTreeSliders[] = {
+    {"TRUNK 3D",   0.00f,  1.00f, &taiga::FeelConfig::tree_trunk_on,    0},
+    {"TRUNK SDF",  0.00f,  1.00f, &taiga::FeelConfig::tree_sdf_on,      0},
+    {"LOD0 CORE",  0.00f,  1.00f, &taiga::FeelConfig::tree_core_on,     0},
+    {"TWIG LEAF",  0.00f,  1.00f, &taiga::FeelConfig::tree_twig_on,     0},
+    {"LOD1 LEAF",  0.00f,  1.00f, &taiga::FeelConfig::tree_lod1_on,     0},
+    {"LOD2 SPIRE", 0.00f,  1.00f, &taiga::FeelConfig::tree_lod2_on,     0},
+    {"SHADOWS",    0.00f,  1.00f, &taiga::FeelConfig::tree_shadow_on,   0},
+    {"LOD MUL",    0.40f,  3.00f, &taiga::FeelConfig::tree_lod_mul,     2},
+};
+static constexpr int kNumTreeSliders = static_cast<int>(sizeof(kTreeSliders) / sizeof(kTreeSliders[0]));
+
 static std::string feel_to_json(const taiga::FeelConfig& f) {
-    char buf[2048]{};
+    char buf[3072]{};
     std::snprintf(buf, sizeof(buf),
         "{\n"
         "  \"walk_speed\": %.3f,\n"
@@ -131,7 +155,15 @@ static std::string feel_to_json(const taiga::FeelConfig& f) {
         "  \"leaf_alpha\": %.3f,\n"
         "  \"leaf_snow\": %.3f,\n"
         "  \"leaf_bright\": %.3f,\n"
-        "  \"leaf_wrap\": %.3f\n"
+        "  \"leaf_wrap\": %.3f,\n"
+        "  \"gun_x\": %.3f,\n"
+        "  \"gun_y\": %.3f,\n"
+        "  \"gun_z\": %.3f,\n"
+        "  \"gun_scale\": %.3f,\n"
+        "  \"gun_yaw_deg\": %.2f,\n"
+        "  \"gun_pitch_deg\": %.2f,\n"
+        "  \"gun_roll_deg\": %.2f,\n"
+        "  \"gun_bob\": %.3f\n"
         "}\n",
         f.walk_speed, f.fly_speed, f.look_sens, f.rot_smooth,
         f.fov_deg, f.shake_mul, f.wind_mul, f.blur_mul, f.exposure_mul,
@@ -144,7 +176,9 @@ static std::string feel_to_json(const taiga::FeelConfig& f) {
         f.wind_sway, f.wind_gust, f.wind_flutter, f.wind_jitter,
         f.wind_freq, f.wind_height,
         f.leaf_uv_x, f.leaf_uv_y, f.leaf_alpha, f.leaf_snow,
-        f.leaf_bright, f.leaf_wrap);
+        f.leaf_bright, f.leaf_wrap,
+        f.gun_x, f.gun_y, f.gun_z, f.gun_scale,
+        f.gun_yaw_deg, f.gun_pitch_deg, f.gun_roll_deg, f.gun_bob);
     return buf;
 }
 
@@ -167,7 +201,7 @@ static bool export_feel_json(const taiga::FeelConfig& f, const char* path = "fee
 static void load_feel_json(taiga::FeelConfig& f, const char* path = "feel_config.json") {
     FILE* fp = std::fopen(path, "rb");
     if (!fp) return;
-    char buf[2048]{};
+    char buf[3072]{};
     size_t n = std::fread(buf, 1, sizeof(buf) - 1, fp);
     std::fclose(fp);
     if (n == 0) return;
@@ -223,6 +257,14 @@ static void load_feel_json(taiga::FeelConfig& f, const char* path = "feel_config
     read_key("leaf_snow", f.leaf_snow);
     read_key("leaf_bright", f.leaf_bright);
     read_key("leaf_wrap", f.leaf_wrap);
+    read_key("gun_x", f.gun_x);
+    read_key("gun_y", f.gun_y);
+    read_key("gun_z", f.gun_z);
+    read_key("gun_scale", f.gun_scale);
+    read_key("gun_yaw_deg", f.gun_yaw_deg);
+    read_key("gun_pitch_deg", f.gun_pitch_deg);
+    read_key("gun_roll_deg", f.gun_roll_deg);
+    read_key("gun_bob", f.gun_bob);
     std::printf("[FEEL_JSON] Loaded %s\n", path);
 }
 
@@ -317,10 +359,10 @@ struct FeelOverlayGL {
     void render(const taiga::FeelConfig& feel, int tab, bool saved_flash) {
         if (!prog) init();
         verts.clear();
-        // Panel: x=24..468, y=106..498
-        quad(24, 106, 444, 392, 0.05f, 0.08f, 0.12f, 0.88f);
-        quad(24, 106, 444, 2,   0.35f, 0.72f, 0.96f, 0.90f);
-        // Tabs: [FEEL] [CLOUDS] [STICKS] [AO] [WIND] [LEAVES] [X]
+        // Panel: x=24..574, y=106..498
+        quad(24, 106, 550, 392, 0.05f, 0.08f, 0.12f, 0.88f);
+        quad(24, 106, 550, 2,   0.35f, 0.72f, 0.96f, 0.90f);
+        // Tabs: [FEEL] [CLOUDS] [STICKS] [AO] [WIND] [LEAVES] [GUN] [TREE] [X]
         quad(32,  114, 52, 24, tab == 0 ? 0.22f : 0.10f, tab == 0 ? 0.48f : 0.14f, tab == 0 ? 0.70f : 0.20f, 0.95f);
         text(39,  120, 2.0f, "FEEL", tab == 0 ? 1.0f : 0.65f, tab == 0 ? 1.0f : 0.72f, tab == 0 ? 1.0f : 0.80f);
         quad(90,  114, 68, 24, tab == 1 ? 0.22f : 0.10f, tab == 1 ? 0.48f : 0.14f, tab == 1 ? 0.70f : 0.20f, 0.95f);
@@ -333,10 +375,14 @@ struct FeelOverlayGL {
         text(286, 120, 2.0f, "WIND", tab == 4 ? 1.0f : 0.65f, tab == 4 ? 1.0f : 0.72f, tab == 4 ? 1.0f : 0.80f);
         quad(336, 114, 70, 24, tab == 5 ? 0.22f : 0.10f, tab == 5 ? 0.48f : 0.14f, tab == 5 ? 0.70f : 0.20f, 0.95f);
         text(343, 120, 2.0f, "LEAVES", tab == 5 ? 1.0f : 0.65f, tab == 5 ? 1.0f : 0.72f, tab == 5 ? 1.0f : 0.80f);
-        text(426, 120, 2.2f, "[X]", 0.85f, 0.45f, 0.45f);
+        quad(412, 114, 48, 24, tab == 6 ? 0.22f : 0.10f, tab == 6 ? 0.48f : 0.14f, tab == 6 ? 0.70f : 0.20f, 0.95f);
+        text(421, 120, 2.0f, "GUN", tab == 6 ? 1.0f : 0.65f, tab == 6 ? 1.0f : 0.72f, tab == 6 ? 1.0f : 0.80f);
+        quad(466, 114, 52, 24, tab == 7 ? 0.22f : 0.10f, tab == 7 ? 0.48f : 0.14f, tab == 7 ? 0.70f : 0.20f, 0.95f);
+        text(474, 120, 2.0f, "TREE", tab == 7 ? 1.0f : 0.65f, tab == 7 ? 1.0f : 0.72f, tab == 7 ? 1.0f : 0.80f);
+        text(530, 120, 2.2f, "[X]", 0.85f, 0.45f, 0.45f);
 
-        const FeelSliderSpec* specs = (tab == 1) ? kCloudSliders : ((tab == 2) ? kStickSliders : ((tab == 3) ? kAoSliders : ((tab == 4) ? kWindSliders : ((tab == 5) ? kLeafSliders : kFeelSliders))));
-        int n_sliders = (tab == 1) ? kNumCloudSliders : ((tab == 2) ? kNumStickSliders : ((tab == 3) ? kNumAoSliders : ((tab == 4) ? kNumWindSliders : ((tab == 5) ? kNumLeafSliders : kNumFeelSliders))));
+        const FeelSliderSpec* specs = (tab == 1) ? kCloudSliders : ((tab == 2) ? kStickSliders : ((tab == 3) ? kAoSliders : ((tab == 4) ? kWindSliders : ((tab == 5) ? kLeafSliders : ((tab == 6) ? kGunSliders : ((tab == 7) ? kTreeSliders : kFeelSliders))))));
+        int n_sliders = (tab == 1) ? kNumCloudSliders : ((tab == 2) ? kNumStickSliders : ((tab == 3) ? kNumAoSliders : ((tab == 4) ? kNumWindSliders : ((tab == 5) ? kNumLeafSliders : ((tab == 6) ? kNumGunSliders : ((tab == 7) ? kNumTreeSliders : kNumFeelSliders))))));
         for (int i = 0; i < n_sliders; ++i) {
             const auto& sp = specs[i];
             float y = 148.0f + i * 32.0f;
@@ -362,6 +408,7 @@ struct FeelOverlayGL {
         }
 
         glDisable(GL_DEPTH_TEST); glDepthMask(GL_FALSE);
+        glDisable(GL_CULL_FACE);
         glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         glUseProgram(prog);
         glBindVertexArray(vao);
@@ -437,6 +484,9 @@ struct SdlHost {
     void* (*create_window)(const char*, int, int, int, int, uint32_t) = nullptr;
     void (*destroy_window)(void*) = nullptr;
     void (*set_window_title)(void*, const char*) = nullptr;
+    int (*set_rel_mouse)(int) = nullptr;
+    int (*set_fullscreen)(void*, uint32_t) = nullptr;
+    void (*gl_drawable_size)(void*, int*, int*) = nullptr;
     int (*gl_set_attr)(int, int) = nullptr;
     void* (*gl_create_ctx)(void*) = nullptr;
     void (*gl_delete_ctx)(void*) = nullptr;
@@ -453,6 +503,9 @@ struct SdlHost {
         create_window = reinterpret_cast<decltype(create_window)>(dlsym(lib, "SDL_CreateWindow"));
         destroy_window = reinterpret_cast<decltype(destroy_window)>(dlsym(lib, "SDL_DestroyWindow"));
         set_window_title = reinterpret_cast<decltype(set_window_title)>(dlsym(lib, "SDL_SetWindowTitle"));
+        set_rel_mouse = reinterpret_cast<decltype(set_rel_mouse)>(dlsym(lib, "SDL_SetRelativeMouseMode"));
+        set_fullscreen = reinterpret_cast<decltype(set_fullscreen)>(dlsym(lib, "SDL_SetWindowFullscreen"));
+        gl_drawable_size = reinterpret_cast<decltype(gl_drawable_size)>(dlsym(lib, "SDL_GL_GetDrawableSize"));
         gl_set_attr = reinterpret_cast<decltype(gl_set_attr)>(dlsym(lib, "SDL_GL_SetAttribute"));
         gl_create_ctx = reinterpret_cast<decltype(gl_create_ctx)>(dlsym(lib, "SDL_GL_CreateContext"));
         gl_delete_ctx = reinterpret_cast<decltype(gl_delete_ctx)>(dlsym(lib, "SDL_GL_DeleteContext"));
@@ -885,6 +938,7 @@ int main(int argc, char** argv) {
     struct SdlEventBuf { uint32_t type; uint8_t pad[124]; };
     bool running = true;
     bool dragging = false;
+    bool mouse_locked = false;
     int last_x = 0, last_y = 0;
     auto prev = std::chrono::steady_clock::now();
     double fps_accum = 0.0;
@@ -902,8 +956,8 @@ int main(int argc, char** argv) {
     };
 
     auto apply_slider_x = [&](int idx, int mx) {
-        const FeelSliderSpec* specs = (feel_tab == 1) ? kCloudSliders : ((feel_tab == 2) ? kStickSliders : ((feel_tab == 3) ? kAoSliders : ((feel_tab == 4) ? kWindSliders : ((feel_tab == 5) ? kLeafSliders : kFeelSliders))));
-        int n_sliders = (feel_tab == 1) ? kNumCloudSliders : ((feel_tab == 2) ? kNumStickSliders : ((feel_tab == 3) ? kNumAoSliders : ((feel_tab == 4) ? kNumWindSliders : ((feel_tab == 5) ? kNumLeafSliders : kNumFeelSliders))));
+        const FeelSliderSpec* specs = (feel_tab == 1) ? kCloudSliders : ((feel_tab == 2) ? kStickSliders : ((feel_tab == 3) ? kAoSliders : ((feel_tab == 4) ? kWindSliders : ((feel_tab == 5) ? kLeafSliders : ((feel_tab == 6) ? kGunSliders : ((feel_tab == 7) ? kTreeSliders : kFeelSliders))))));
+        int n_sliders = (feel_tab == 1) ? kNumCloudSliders : ((feel_tab == 2) ? kNumStickSliders : ((feel_tab == 3) ? kNumAoSliders : ((feel_tab == 4) ? kNumWindSliders : ((feel_tab == 5) ? kNumLeafSliders : ((feel_tab == 6) ? kNumGunSliders : ((feel_tab == 7) ? kNumTreeSliders : kNumFeelSliders))))));
         if (idx < 0 || idx >= n_sliders) return;
         float t = std::clamp((static_cast<float>(mx) - 136.0f) / 142.0f, 0.0f, 1.0f);
         const auto& sp = specs[idx];
@@ -920,11 +974,11 @@ int main(int argc, char** argv) {
                 int mx = 0, my = 0;
                 std::memcpy(&mx, ev.pad + 16, sizeof(int));
                 std::memcpy(&my, ev.pad + 20, sizeof(int));
-                int dw = 1200, dh = 540;
+                int dw = win.width, dh = win.height;
                 float nx = static_cast<float>(mx) / std::max(1, dw);
                 float ny = static_cast<float>(my) / std::max(1, dh);
                 bool hit_ui = false;
-                if (feel_open && mx >= 24 && mx <= 468 && my >= 106 && my <= 498) {
+                if (feel_open && mx >= 24 && mx <= 574 && my >= 106 && my <= 498) {
                     hit_ui = true;
                     if (my >= 110 && my <= 142) {
                         if (mx >= 32 && mx <= 84) feel_tab = 0;
@@ -933,7 +987,9 @@ int main(int argc, char** argv) {
                         else if (mx >= 238 && mx <= 272) feel_tab = 3;
                         else if (mx >= 278 && mx <= 330) feel_tab = 4;
                         else if (mx >= 336 && mx <= 406) feel_tab = 5;
-                        else if (mx >= 418) feel_open = false;
+                        else if (mx >= 412 && mx <= 460) feel_tab = 6;
+                        else if (mx >= 466 && mx <= 518) feel_tab = 7;
+                        else if (mx >= 522) feel_open = false;
                     } else if (my >= 448 && my <= 482) {
                         if (mx >= 36 && mx <= 188) {
                             if (export_feel_json(sim.feel())) saved_flash_until = 2.0;
@@ -941,7 +997,7 @@ int main(int argc, char** argv) {
                             sim.feel() = taiga::FeelConfig{};
                         }
                     } else {
-                        int n_sliders = (feel_tab == 1) ? kNumCloudSliders : ((feel_tab == 2) ? kNumStickSliders : ((feel_tab == 3) ? kNumAoSliders : ((feel_tab == 4) ? kNumWindSliders : ((feel_tab == 5) ? kNumLeafSliders : kNumFeelSliders))));
+                        int n_sliders = (feel_tab == 1) ? kNumCloudSliders : ((feel_tab == 2) ? kNumStickSliders : ((feel_tab == 3) ? kNumAoSliders : ((feel_tab == 4) ? kNumWindSliders : ((feel_tab == 5) ? kNumLeafSliders : ((feel_tab == 6) ? kNumGunSliders : ((feel_tab == 7) ? kNumTreeSliders : kNumFeelSliders))))));
                         for (int i = 0; i < n_sliders; ++i) {
                             float sy = 148.0f + i * 32.0f;
                             if (my >= sy - 2.0f && my <= sy + 24.0f && mx >= 126 && mx <= 290) {
@@ -985,10 +1041,15 @@ int main(int argc, char** argv) {
                 dragging = false;
                 active_slider = -1;
             } else if (ev.type == 0x400) { // SDL_MOUSEMOTION
-                int x = 0, y = 0;
+                int x = 0, y = 0, xrel = 0, yrel = 0;
                 std::memcpy(&x, ev.pad + 16, sizeof(int));
                 std::memcpy(&y, ev.pad + 20, sizeof(int));
-                if (active_slider >= 0) {
+                std::memcpy(&xrel, ev.pad + 24, sizeof(int));
+                std::memcpy(&yrel, ev.pad + 28, sizeof(int));
+                if (mouse_locked) {
+                    look_dx += static_cast<float>(xrel) * 0.5f;
+                    look_dy += static_cast<float>(yrel) * 0.5f;
+                } else if (active_slider >= 0) {
                     apply_slider_x(active_slider, x);
                 } else if (dragging) {
                     look_dx += static_cast<float>(x - last_x);
@@ -1040,8 +1101,24 @@ int main(int argc, char** argv) {
         if (edge_key(kb, 65, 19)) feel_open = !feel_open; // F8 Game Feel Sliders
         if (edge_key(kb, 68, 24)) { if (export_feel_json(sim.feel())) saved_flash_until = 2.0; } // F11 Export JSON
         if (edge_key(kb, 66, 20)) sim.set_hud_hidden(!sim.settings().hide_hud); // F9
+        if (edge_key(kb, 224, 25) || edge_key(kb, 228, 26)) { // LCtrl / RCtrl: lock mouse + fullscreen
+            mouse_locked = !mouse_locked;
+            dragging = false;
+            active_slider = -1;
+            if (sdl.set_rel_mouse) sdl.set_rel_mouse(mouse_locked ? 1 : 0);
+            if (sdl.set_fullscreen) sdl.set_fullscreen(sdl.window, mouse_locked ? 0x00001001u : 0u);
+        }
         in.toggle_pause = edge_key(kb, 13, 21) || edge_key(kb, 67, 22); // J or F10
 
+        if (sdl.gl_drawable_size) {
+            int dw = win.width, dh = win.height;
+            sdl.gl_drawable_size(sdl.window, &dw, &dh);
+            if (dw > 0 && dh > 0 && (dw != win.width || dh != win.height)) {
+                win.width = dw;
+                win.height = dh;
+                hwc.init(&win, dw, dh);
+            }
+        }
         sim.step_and_render(dt, in, gl, hwc);
         if (feel_open) {
             if (saved_flash_until > 0.0) saved_flash_until = std::max(0.0, saved_flash_until - raw_dt);

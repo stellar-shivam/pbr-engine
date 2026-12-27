@@ -165,7 +165,7 @@ void build_wendigo_mesh(std::vector<QuantVertex20>& verts, std::vector<uint16_t>
         float vy = (0.08f + t * 0.82f) * kH;
         float vz = (-0.08f + t * 0.05f) * kSW;
         add_tapered_limb(verts, idx, {0, vy, vz}, {0, vy + 0.04f * kH, vz - 0.11f * kSW},
-                         0.034f, 0.028f, 0.010f, 0.012f, 4, kWMat, 1, 0.75f, 0.98f, 155, 215);
+                         0.034f, 0.028f, 0.010f, 0.012f, 6, kWMat, 1, 0.75f, 0.98f, 155, 215);
     }
     for (int rb = 0; rb < 6; ++rb) {
         float f = static_cast<float>(rb) / 5.0f;
@@ -173,9 +173,9 @@ void build_wendigo_mesh(std::vector<QuantVertex20>& verts, std::vector<uint16_t>
         float w = (0.155f + std::sin(f * 2.4f) * 0.085f) * kSW;
         for (float sgn : {-1.0f, 1.0f}) {
             add_tapered_limb(verts, idx, {sgn * 0.05f * kSW, ry + 0.04f * kH, 0.02f}, {sgn * w, ry, 0.14f * kSW},
-                             0.028f * kSW, 0.022f * kSW, 0.024f * kSW, 0.020f * kSW, 4, kWMat, 1, 0.55f, 0.85f, 110, 195);
+                             0.028f * kSW, 0.022f * kSW, 0.024f * kSW, 0.020f * kSW, 6, kWMat, 1, 0.55f, 0.85f, 110, 195);
             add_tapered_limb(verts, idx, {sgn * w, ry, 0.14f * kSW}, {sgn * 0.04f * kSW, ry - 0.04f * kH, 0.25f * kSW},
-                             0.024f * kSW, 0.020f * kSW, 0.018f * kSW, 0.016f * kSW, 4, kWMat, 1, 0.85f, 0.78f, 195, 150);
+                             0.024f * kSW, 0.020f * kSW, 0.018f * kSW, 0.016f * kSW, 6, kWMat, 1, 0.85f, 0.78f, 195, 150);
         }
     }
     // Massive 1.4x Broad Hunched Deltoid & Matted Fur Collar Mantle (flares smoothly into IK arm sockets!)
@@ -409,17 +409,17 @@ void build_wendigo_mesh(std::vector<QuantVertex20>& verts, std::vector<uint16_t>
     // MASSIVE 2X PREDATORY IK ARMS (Bones 7/8 L, Bones 9/10 R -> organic 1.4x deltoid socket!)
     auto add_ik_arm = [&](uint8_t b_up, uint8_t b_low) {
         add_tapered_limb(verts, idx, {0, 0, -0.06f * kH}, {0, 0, 0.98f * kH},
-                         0.155f, 0.155f, 0.082f, 0.082f, 7, kWMat, b_up, 0.60f, 0.78f, 8, 36);
+                         0.155f, 0.155f, 0.082f, 0.082f, 8, kWMat, b_up, 0.60f, 0.78f, 8, 36);
         add_tapered_limb(verts, idx, {0, 0, -0.02f * kH}, {0, 0, 1.05f * kH},
-                         0.084f, 0.084f, 0.056f, 0.068f, 6, kWMat, b_low, 0.78f, 0.86f, 36, 128);
+                         0.084f, 0.084f, 0.056f, 0.068f, 8, kWMat, b_low, 0.78f, 0.86f, 36, 128);
         add_tapered_limb(verts, idx, {0, 0, 1.03f * kH}, {0, 0.015f * kH, 1.15f * kH},
-                         0.065f, 0.044f, 0.074f, 0.036f, 5, kWMat, b_low, 0.80f, 0.85f, 95, 135);
+                         0.065f, 0.044f, 0.074f, 0.036f, 6, kWMat, b_low, 0.80f, 0.85f, 95, 135);
         for (int cl = 0; cl < 4; ++cl) {
             float ox = (-1.5f + static_cast<float>(cl)) * 0.044f;
             Vec3 mid_c{ox * 1.1f, -0.04f, 1.28f * kH};
             Vec3 tip_c{ox * 1.3f, -0.20f, 1.41f * kH};
-            add_tapered_limb(verts, idx, {ox, 0.0f, 1.14f * kH}, mid_c, 0.018f, 0.018f, 0.013f, 0.013f, 4, kWMat, b_low, 0.85f, 0.95f, 135, 225);
-            add_tapered_limb(verts, idx, mid_c, tip_c, 0.013f, 0.013f, 0.004f, 0.004f, 4, kWMat, b_low, 0.95f, 1.00f, 225, 145);
+            add_tapered_limb(verts, idx, {ox, 0.0f, 1.14f * kH}, mid_c, 0.018f, 0.018f, 0.013f, 0.013f, 6, kWMat, b_low, 0.85f, 0.95f, 135, 225);
+            add_tapered_limb(verts, idx, mid_c, tip_c, 0.013f, 0.013f, 0.004f, 0.004f, 5, kWMat, b_low, 0.95f, 1.00f, 225, 145);
         }
     };
     add_ik_arm(7, 8);
@@ -428,20 +428,20 @@ void build_wendigo_mesh(std::vector<QuantVertex20>& verts, std::vector<uint16_t>
     // COLOSSAL 2X DIGITIGRADE IK LEGS WITH CORDED QUADS & HAMSTRINGS (Bones 11/12 L, Bones 13/14 R)
     auto add_ik_leg = [&](uint8_t b_thigh, uint8_t b_shin, float thigh_side) {
         add_tapered_limb(verts, idx, {0, 0, -0.06f * kH}, {0, 0, 0.86f * kH},
-                         0.165f, 0.172f, 0.088f, 0.094f, 7, kWMat, b_thigh, 0.58f, 0.78f, 14, 34);
+                         0.165f, 0.172f, 0.088f, 0.094f, 8, kWMat, b_thigh, 0.58f, 0.78f, 14, 34);
         add_tapered_limb(verts, idx, {thigh_side * 0.032f, 0.062f, 0.04f * kH}, {thigh_side * 0.042f, 0.094f, 0.44f * kH},
-                         0.105f, 0.130f, 0.138f, 0.155f, 7, kWMat, b_thigh, 0.68f, 0.86f, 22, 46);
+                         0.105f, 0.130f, 0.138f, 0.155f, 8, kWMat, b_thigh, 0.68f, 0.86f, 22, 46);
         add_tapered_limb(verts, idx, {thigh_side * 0.042f, 0.094f, 0.44f * kH}, {0.0f, 0.034f, 0.80f * kH},
-                         0.138f, 0.155f, 0.064f, 0.072f, 6, kWMat, b_thigh, 0.86f, 0.74f, 46, 30);
+                         0.138f, 0.155f, 0.064f, 0.072f, 8, kWMat, b_thigh, 0.86f, 0.74f, 46, 30);
         add_tapered_limb(verts, idx, {-thigh_side * 0.040f, -0.048f, 0.02f * kH}, {-thigh_side * 0.036f, -0.072f, 0.48f * kH},
-                         0.095f, 0.115f, 0.118f, 0.130f, 6, kWMat, b_thigh, 0.56f, 0.72f, 16, 38);
+                         0.095f, 0.115f, 0.118f, 0.130f, 7, kWMat, b_thigh, 0.56f, 0.72f, 16, 38);
         add_tapered_limb(verts, idx, {-thigh_side * 0.036f, -0.072f, 0.48f * kH}, {0.0f, -0.022f, 0.82f * kH},
-                         0.118f, 0.130f, 0.056f, 0.062f, 5, kWMat, b_thigh, 0.72f, 0.65f, 38, 28);
+                         0.118f, 0.130f, 0.056f, 0.062f, 6, kWMat, b_thigh, 0.72f, 0.65f, 38, 28);
 
         Vec3 hock_pt{0.0f, -0.44f, 0.44f * kH};
-        add_tapered_limb(verts, idx, {0, 0, -0.02f * kH}, hock_pt, 0.092f, 0.096f, 0.068f, 0.074f, 6, kWMat, b_shin, 0.78f, 0.74f, 34, 78);
-        add_tapered_limb(verts, idx, hock_pt, {0.0f, 0.0f, 0.86f * kH}, 0.065f, 0.072f, 0.060f, 0.066f, 5, kWMat, b_shin, 0.74f, 0.62f, 78, 128);
-        add_tapered_limb(verts, idx, {0.0f, 0.0f, 0.84f * kH}, {0.0f, 0.0f, 0.92f * kH}, 0.074f, 0.088f, 0.092f, 0.108f, 5, kWMat, b_shin, 0.60f, 0.48f, 18, 12);
+        add_tapered_limb(verts, idx, {0, 0, -0.02f * kH}, hock_pt, 0.092f, 0.096f, 0.068f, 0.074f, 8, kWMat, b_shin, 0.78f, 0.74f, 34, 78);
+        add_tapered_limb(verts, idx, hock_pt, {0.0f, 0.0f, 0.86f * kH}, 0.065f, 0.072f, 0.060f, 0.066f, 7, kWMat, b_shin, 0.74f, 0.62f, 78, 128);
+        add_tapered_limb(verts, idx, {0.0f, 0.0f, 0.84f * kH}, {0.0f, 0.0f, 0.92f * kH}, 0.074f, 0.088f, 0.092f, 0.108f, 7, kWMat, b_shin, 0.60f, 0.48f, 18, 12);
     };
     add_ik_leg(11, 12, -1.0f);
     add_ik_leg(13, 14,  1.0f);
